@@ -68,6 +68,7 @@ import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
 import cn.cloudbuddy.app.data.CustomModelConfig
 import cn.cloudbuddy.app.data.Edition
+import cn.cloudbuddy.app.data.ApiProtocol
 import cn.cloudbuddy.app.data.EndpointResolver
 import cn.cloudbuddy.app.data.FoldMode
 import cn.cloudbuddy.app.data.ReleaseInfo
@@ -411,13 +412,18 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                         // 把归一化后的真实请求地址摊开给用户看：填了 /v1 也不会拼成
                         // /v1/v1/chat/completions，这里显示的就是最终会打的那一条。
                         // 按当前选中模型实际用的端点展示：多提供商后没有统一端点了。
-                        val previewBase = remember(ui.customModels, ui.llmProviders, customModelId) {
-                            ui.customModels.firstOrNull { it.selKey == customModelId }?.let { m ->
-                                ui.llmProviders.firstOrNull { it.id == m.providerId }?.baseUrl
-                            } ?: repo.settings.customBaseUrl
+                        // 协议也要跟着选中的模型走：同一个地址下 chat 与 responses
+                        // 是两条不同的 URL，只预览地址会让人以为改协议没生效。
+                        val previewUrl = remember(ui.customModels, ui.llmProviders, customModelId) {
+                            val provider = ui.customModels.firstOrNull { it.selKey == customModelId }
+                                ?.let { m -> ui.llmProviders.firstOrNull { it.id == m.providerId } }
+                            EndpointResolver.previewPath(
+                                provider?.baseUrl ?: repo.settings.customBaseUrl,
+                                provider?.apiProtocol ?: ApiProtocol.AUTO
+                            )
                         }
                         Text(
-                            "请求将发往：" + EndpointResolver.previewPath(previewBase),
+                            "请求将发往：" + previewUrl,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

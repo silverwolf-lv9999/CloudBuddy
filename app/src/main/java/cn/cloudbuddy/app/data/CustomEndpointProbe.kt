@@ -34,13 +34,27 @@ class CustomEndpointProbe(
         if (!config.usable) {
             return@withContext Result(false, "配置不完整：接口地址、API Key、模型 ID 都要填")
         }
-        val url = EndpointResolver.previewPath(config.baseUrl)
+        // 探测要打**真实会用的那条地址**：用户可能在「请求路径」里覆盖过，
+        // 那时按 baseUrl 归一化出来的地址根本不是他会用到的那条。
+        val url = config.streamUrl
         val payload = JSONObject()
             .put("model", config.modelId)
-            .put("messages", JSONArray().put(
-                JSONObject().put("role", "user").put("content", "ping")
-            ))
-            .put("max_tokens", 1)
+            .apply {
+                if (config.effectiveProtocol == ApiProtocol.RESPONSES) {
+                    // Responses 的最小请求：input 而不是 messages。
+                    // 用 chat 的形状去探，只会拿到一句 400，把「Key 是对的」误判成「配置错了」。
+                    put("input", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", "ping")
+                    ))
+                    put("max_output_tokens", 16)
+                    put("store", false)
+                } else {
+                    put("messages", JSONArray().put(
+                        JSONObject().put("role", "user").put("content", "ping")
+                    ))
+                    put("max_tokens", 1)
+                }
+            }
             .put("stream", false)
 
         val request = Request.Builder()

@@ -221,7 +221,8 @@ class SessionAgent(
             step++
 
             // 协议要求：带工具调用的 assistant 消息要和工具结果一起回传。
-            messages.add(ChatMsg.Assistant(result.content, result.toolCalls))
+            // rawItems 是 Responses 的推理 item（store=false 时必须原样带回）。
+            messages.add(ChatMsg.Assistant(result.content, result.toolCalls, result.rawItems))
             val records = executeTools(result.toolCalls, toolMap)
             for ((i, call) in result.toolCalls.withIndex()) {
                 messages.add(ChatMsg.ToolResult(call.id, records[i].result))

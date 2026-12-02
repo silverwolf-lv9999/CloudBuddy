@@ -10,6 +10,85 @@
 
 ---
 
+## 1.7.6（v1.7.5 之后：自定义 API 支持 Responses 协议）
+
+> **1.7.5 / 47** → **1.7.6 / 48**。
+> 用户反馈：把端点填成 `v1/responses`，调用模型依旧 HTTP 400。
+
+### 问题在哪
+
+不是地址没拼对，是**引擎只会说一种话**。`/chat/completions` 与 `/responses`
+的请求体没有一处相同：
+
+| | Chat Completions | Responses |
+|---|---|---|
+| 系统提示 | `messages[0].role=system` | 顶层 `instructions` |
+| 对话 | `messages[]` | `input[]`（消息与工具 item 混排） |
+| 工具定义 | `{type:function, function:{name,parameters}}` | `{type:function, name, parameters}`（扁平） |
+| 工具结果 | `{role:tool, tool_call_id}` | `{type:function_call_output, call_id}` |
+| 流事件 | `choices[].delta` | `response.output_text.delta` 等具名事件 |
+
+所以把路径改成 `/v1/responses` 只是换了地址：body 还是 `messages`，
+服务端只会回 400（`Missing required parameter: 'input'`），
+而 400 的文案完全看不出是协议不对——用户会去反复改 Key 和模型 ID。
+
+### 1. 协议是一等配置，不是路径技巧
+
+- 新增 `ApiProtocol`（自动 / Chat Completions / Responses），提供商详情页可选；
+- **自动**看地址结尾：以 `/responses` 结尾就是 Responses。用户已经填了
+  `v1/responses` 的那种配置，升级后不用改任何东西就能用；
+- 判断用的是**最终请求地址**（含「请求路径」覆盖），不是 `baseUrl`：
+  只把 `v1/responses` 填进路径框、地址栏留裸域名时，只看 baseUrl 会一直判成 chat，
+  拿 chat 的解析器读 responses 的事件流，界面上就是「一句话都没有」。
+
+### 2. 两套地址规则不能互相污染
+
+`resolve` 现在两个已知结尾（`/chat/completions`、`/responses`）都先剥掉，再按协议
+补最后一段。否则最典型的 bug 是 `/v1/responses/chat/completions`——地址栏填
+responses、协议选 chat 时就会拼成这样，怎么改都连不上。
+
+`/models` 也要跟着协议剥：`/v1/responses` 的模型列表在 `/v1/models`，
+拿 `chat/completions` 去剥会得到 `/v1/responses/models`（404）。
+
+### 3. 请求体：`input` / `instructions` / 扁平 tools / `store=false`
+
+- 系统提示合并进 `instructions`；历史消息、工具调用、工具结果全部转成 item；
+- 工具定义从 chat 的嵌套形状展开成扁平形状，**不搬 `strict`**：部分兼容实现
+  不认识它，而它被当成「强制严格 schema」后，参数稍不合规就变 400；
+- `store=false`：不让第三方端点替我们存对话。代价是下一轮要把完整历史重发一遍
+  （本来就是全量发的，没有额外成本），并且**推理 item 必须原样回传**——
+  `store=false` 时加密推理内容只在客户端手里，少一个下一轮就 400。
+  所以 `ChatToolCall` 多带 `itemId`（`fc_...`），`ChatStreamResult` 多带 `rawItems`；
+- 默认**不发 `temperature`**：推理模型（o 系列 / gpt-5）收到它直接 400。
+  只对明确的老模型（gpt-4o / 4.1 这类）发。思考强度同理：只有模型名像推理模型、
+  或用户主动把档位调离默认值时才发 `reasoning.effort`。
+
+### 4. 流事件按 `type` 分流
+
+文本 `response.output_text.delta`、推理 `response.reasoning_summary_text.delta`
+（gpt-5）与 `response.reasoning_text.delta`（o 系列）、工具参数
+`response.function_call_arguments.delta/done`，收尾 `response.completed` 里的完整
+`output` 既是兜底（假流式实现只发 completed）、也是 reasoning item 的来源。
+`response.failed` / `error` 直接抛错——失败常常发生在已经流出一半文本之后，
+静默吞掉会让用户以为模型就答了这么多。
+
+工具调用的配对键是 **`call_id`**，不是 item id：两者混用会让
+`function_call_output` 对不上任何调用，表现是「模型一直重复调同一个工具」。
+
+### 5. 探测与拉模型也走同一套
+
+连通性测试以前固定发 chat 形状的 `messages`，对 responses 端点必然 400，
+于是「测试失败但实际能用」。现在按协议选 payload，探测地址也改成
+**真实会用的那条 URL**（含「请求路径」覆盖）。
+
+### 验证
+
+1334 单测全绿（三包合计；新增 18 例：路径与协议识别 7、Responses 请求体与事件流 11）；
+`ResponsesStreamTest` 用 MockWebServer 卡住文本/推理/工具三种增量、`call_id` 配对、
+`store=false` 下的 reasoning 回传、假流式兜底与 `response.failed`。
+
+---
+
 ## 1.7.5（v1.7.4 之后：会话种类可跨设备识别、轮数改输入框、UA 预设、备份）
 
 > **1.7.4 / 46** → **1.7.5 / 47**。

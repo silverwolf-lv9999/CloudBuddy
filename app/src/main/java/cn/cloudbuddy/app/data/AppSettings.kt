@@ -512,6 +512,8 @@ class AppSettings(context: Context) {
             presets = prompts.enabled(),
             // 路径与自定义请求头是提供商级配置：同一个端点上的所有模型共用。
             chatPathOverride = provider?.chatPath.orEmpty(),
+            // 协议是提供商级的：同一个端点上的所有模型共用一套协议。
+            protocol = provider?.protocol.orEmpty(),
             extraHeaders = provider?.headers ?: emptyMap(),
             userAgent = provider?.userAgent.orEmpty(),
             // 能力开关是模型级的：能不能调工具、能不能读图，每个模型各一份。

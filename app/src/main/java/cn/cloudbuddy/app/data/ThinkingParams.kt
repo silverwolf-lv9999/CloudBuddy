@@ -128,7 +128,7 @@ object ThinkingParams {
      * 只用于 EFFORT 写法下的兜底：OpenAI 对不认识的参数是**报错**而不是忽略，
      * 与大多数兼容端点不同。
      */
-    private fun looksClassic(modelId: String): Boolean {
+    internal fun looksClassic(modelId: String): Boolean {
         val id = modelId.lowercase()
         return listOf("gpt-3", "gpt-4o", "gpt-4-turbo", "gpt-4.1", "chatgpt-4o")
             .any(id::startsWith)

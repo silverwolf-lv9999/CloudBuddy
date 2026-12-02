@@ -1,9 +1,8 @@
 package cn.cloudbuddy.app.data
 
-import ai.koog.agents.core.tools.Tool
-import ai.koog.agents.core.tools.ToolParameterType
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -22,13 +21,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /**
@@ -45,30 +43,50 @@ import kotlinx.serialization.json.putJsonObject
  * 3. 参照 rikkahub 的做法：自研协议层（OkHttp/SSE + kotlinx.serialization），
  *    `reasoning_content ?: reasoning` 双字段兜底，请求体自己拼，每个字段都可控。
  *
- * 只支持 Chat Completions 协议：这是所有中转站 / DeepSeek / 通义 / vLLM 的公约数。
+ * 支持两套协议（见 [ApiProtocol]）：Chat Completions 与 Responses。
+ * 它们的**请求体与流事件没有任何一处相同**，所以不是「换个地址」的事：
+ * 把路径改成 `/v1/responses` 而 body 还是 `messages`，服务端只会回 400。
  */
-
-/** 发给服务端的一条消息（Chat Completions 形状）。 */
 sealed interface ChatMsg {
     data class System(val content: String) : ChatMsg
 
     /**
-     * 用户消息。[images] 非空时走多模态形状：content 变成
-     * `[{type:text},{type:image_url}]` 数组，图片是 data URL（base64）
-     * 或 http(s) 直链——读图模型直发，文本模型仍只有文本部分。
+     * 用户消息。[images] 非空时走多模态形状：content 变成数组
+     * （chat 是 `{type:text}` + `image_url`，responses 是 `input_text` + `input_image`），
+     * 图片是 data URL（base64）或 http(s) 直链——读图模型直发，文本模型仍只有文本部分。
      */
     data class User(val content: String, val images: List<String> = emptyList()) : ChatMsg
 
     /**
      * assistant 消息。[toolCalls] 非空表示这是一条「要求调工具」的中间消息：
      * 协议要求它和对应的 tool 结果一起回传，模型才能接着干活。
+     *
+     * [rawItems] 是 Responses 协议下服务端下发的原始 item JSON（主要是 `reasoning`）。
+     * 我们发 `store=false`，服务端不替我们保存上下文，推理模型的加密推理内容
+     * 必须由客户端原样带回，少一个下一轮就可能 400。
      */
-    data class Assistant(val content: String, val toolCalls: List<ChatToolCall> = emptyList()) : ChatMsg
+    data class Assistant(
+        val content: String,
+        val toolCalls: List<ChatToolCall> = emptyList(),
+        val rawItems: List<String> = emptyList(),
+    ) : ChatMsg
+
     data class ToolResult(val toolCallId: String, val content: String) : ChatMsg
 }
 
-/** 一次工具调用请求（由模型发起）。[arguments] 是尚未解析的 JSON 文本。 */
-data class ChatToolCall(val id: String, val name: String, val arguments: String)
+/**
+ * 一次工具调用请求（由模型发起）。[arguments] 是尚未解析的 JSON 文本。
+ *
+ * [id] 是**回传时要配对的那个 id**：chat 协议里是 `tool_call_id`，
+ * Responses 协议里是 `call_id`（两者不是同一个东西，别混用）。
+ * [itemId] 只有 Responses 有（`fc_...`），回传历史 item 时带上更忠实。
+ */
+data class ChatToolCall(
+    val id: String,
+    val name: String,
+    val arguments: String,
+    val itemId: String = "",
+)
 
 /** 一次流式请求收尾后的汇总。 */
 data class ChatStreamResult(
@@ -76,6 +94,8 @@ data class ChatStreamResult(
     val reasoning: String,
     val toolCalls: List<ChatToolCall>,
     val finishReason: String?,
+    /** Responses 下需要下一轮原样回传的 item（推理内容）。chat 协议恒为空。 */
+    val rawItems: List<String> = emptyList(),
 )
 
 /**
@@ -111,22 +131,16 @@ class OpenAiStreamClient : java.io.Closeable {
         onReasoningDelta: (String) -> Unit = {},
         onContentDelta: (String) -> Unit = {},
     ): ChatStreamResult {
+        val protocol = config.effectiveProtocol
         val url = config.streamUrl
-        val body = buildRequestBody(config, messages, toolSpecs)
+        val body = when (protocol) {
+            ApiProtocol.RESPONSES -> ResponsesRequest.build(config, messages, toolSpecs)
+            else -> ChatRequest.build(config, messages, toolSpecs)
+        }
 
-        val content = StringBuilder()
-        val reasoning = StringBuilder()
-        val toolCalls = LinkedHashMap<Int, ToolCallAcc>()
-        var finish: String? = null
-
+        val acc = StreamAccumulator()
         http.preparePost(url) {
-            bearerAuth(config.apiKey)
-            // UA 先写，自定义请求头后写：用户在 headers 里显式给了 User-Agent 时以他为准。
-            if (config.userAgent.isNotBlank()) header(HttpHeaders.UserAgent, config.userAgent)
-            // 提供商的自定义请求头（中转站常要 Referer / X-Title 之类），覆盖默认值时放后面生效。
-            config.extraHeaders.forEach { (k, v) ->
-                if (k.isNotBlank() && v.isNotBlank()) header(k, v)
-            }
+            applyCommon(config)
             header(HttpHeaders.ContentType, "application/json")
             header(HttpHeaders.Accept, "text/event-stream")
             setBody(body)
@@ -135,62 +149,20 @@ class OpenAiStreamClient : java.io.Closeable {
                 val err = runCatching { response.bodyAsText() }.getOrNull().orEmpty()
                 throw ChatStreamException(describeHttpError(response.status.value, err))
             }
-            val channel = response.bodyAsChannel()
-            while (true) {
-                val line = channel.readUTF8Line() ?: break
-                if (line.isBlank() || line.startsWith(":")) continue
-                if (!line.startsWith("data:")) continue
-                val payload = line.removePrefix("data:").trim()
-                if (payload == "[DONE]") break
-                val obj = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
-                // usage / system 之类的没有 choices 的帧直接跳过
-                val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: continue
-                val delta = choice["delta"]?.jsonObject
-                delta?.forEachReasoning { seg ->
-                    if (seg.isNotEmpty()) {
-                        reasoning.append(seg)
-                        runCatching { onReasoningDelta(seg) }
-                    }
-                }
-                delta?.get("content")?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { seg ->
-                    content.append(seg)
-                    runCatching { onContentDelta(seg) }
-                }
-                delta?.get("tool_calls")?.jsonArray?.forEach { raw ->
-                    val call = raw.jsonObject
-                    val index = call["index"]?.jsonPrimitiveOrNull?.intOrNull ?: toolCalls.size
-                    val acc = toolCalls.getOrPut(index) { ToolCallAcc() }
-                    call["id"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }?.let { acc.id = it }
-                    call["function"]?.jsonObject?.let { fn ->
-                        fn["name"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }?.let { acc.name = it }
-                        fn["arguments"]?.jsonPrimitiveOrNull?.contentOrNull?.let { acc.arguments.append(it) }
-                    }
-                }
-                choice["finish_reason"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
-                    finish = it
+            readEvents(response) { obj ->
+                if (protocol == ApiProtocol.RESPONSES) {
+                    acc.onResponsesEvent(obj, onReasoningDelta, onContentDelta)
+                } else {
+                    acc.onChatEvent(obj, onReasoningDelta, onContentDelta)
                 }
             }
         }
-
-        return ChatStreamResult(
-            content = content.toString(),
-            reasoning = reasoning.toString(),
-            toolCalls = toolCalls.entries.sortedBy { it.key }
-                .map { (i, acc) ->
-                    ChatToolCall(
-                        id = acc.id.ifBlank { "call-$i" },
-                        name = acc.name,
-                        arguments = acc.arguments.toString(),
-                    )
-                },
-            finishReason = finish,
-        )
+        return acc.toResult(protocol)
     }
 
     /** 拉取端点的模型列表（GET /models）。失败抛 [ChatStreamException]。 */
     suspend fun listModels(config: CustomModelConfig): List<String> {
-        val resolved = config.endpoint
-        val url = resolved.baseUrl.trimEnd('/') + "/models"
+        val url = EndpointResolver.modelsUrl(config.baseUrl, config.effectiveProtocol)
         val resp = http.get(url) { bearerAuth(config.apiKey) }
         if (!resp.status.isSuccess()) {
             throw ChatStreamException("拉取模型列表失败：HTTP ${resp.status.value}")
@@ -204,23 +176,37 @@ class OpenAiStreamClient : java.io.Closeable {
         }
     }
 
-    /** 组请求体。思考字段直接平铺进 JSON——自研后不再需要任何拦截器补丁。 */
-    private fun buildRequestBody(
-        config: CustomModelConfig,
-        messages: List<ChatMsg>,
-        toolSpecs: List<JsonObject>,
-    ): String = ChatRequest.build(config, messages, toolSpecs)
+    /**
+     * 鉴权与自定义头。两套协议共用：网关按 UA / Referer 放行时，
+     * 它们看的是 HTTP 头，与 body 用哪套协议无关。
+     */
+    private fun HttpRequestBuilder.applyCommon(config: CustomModelConfig) {
+        bearerAuth(config.apiKey)
+        // UA 先写，自定义请求头后写：用户在 headers 里显式给了 User-Agent 时以他为准。
+        if (config.userAgent.isNotBlank()) header(HttpHeaders.UserAgent, config.userAgent)
+        // 提供商的自定义请求头（中转站常要 Referer / X-Title 之类），覆盖默认值时放后面生效。
+        config.extraHeaders.forEach { (k, v) ->
+            if (k.isNotBlank() && v.isNotBlank()) header(k, v)
+        }
+    }
+
+    /** 逐行读 SSE。两套协议都是 `data: {json}` + 结尾 `[DONE]`，区别只在 JSON 里。 */
+    private suspend fun readEvents(response: HttpResponse, onEvent: (JsonObject) -> Unit) {
+        val channel = response.bodyAsChannel()
+        while (true) {
+            val line = channel.readUTF8Line() ?: break
+            if (line.isBlank() || line.startsWith(":")) continue
+            if (!line.startsWith("data:")) continue
+            val payload = line.removePrefix("data:").trim()
+            if (payload == "[DONE]") break
+            val obj = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
+            onEvent(obj)
+        }
+    }
 
     /** delta 里的字段可能缺失或为 null；只接受真正的字符串基本量。 */
     private val JsonElement?.jsonPrimitiveOrNull: JsonPrimitive?
         get() = this as? JsonPrimitive
-
-    private fun JsonObject.forEachReasoning(block: (String) -> Unit) {
-        // DeepSeek / 大多数中转站用 reasoning_content，OpenRouter 用 reasoning，都接住。
-        val raw = get("reasoning_content") ?: get("reasoning") ?: return
-        val text = raw.jsonPrimitiveOrNull?.contentOrNull ?: return
-        if (text.isNotEmpty()) block(text)
-    }
 
     private fun describeHttpError(code: Int, body: String): String {
         val detail = runCatching {
@@ -228,11 +214,251 @@ class OpenAiStreamClient : java.io.Closeable {
                 ?.jsonPrimitiveOrNull?.contentOrNull
         }.getOrNull()
         val suffix = detail?.takeIf { it.isNotBlank() } ?: body.take(300)
-        return "HTTP $code: $suffix"
+        // 400 最容易误判：同一句话在「参数不对」与「协议不对」时都会出现。
+        // 服务端说缺 input 而没提 messages，基本就是拿 chat 的 body 打了 responses 的地址。
+        val hint = if (code == 400 && suffix.contains("input", ignoreCase = true) &&
+            !suffix.contains("messages", ignoreCase = true)
+        ) {
+            "（看起来这个端点要 Responses 协议：设置 → 本机模型 → 提供商 → 接口协议）"
+        } else {
+            ""
+        }
+        return "HTTP $code: $suffix$hint"
     }
 
-    private class ToolCallAcc {
+    /**
+     * 边收边攒。两套协议各一个入口，其余（收尾、错误、兜底）共用。
+     *
+     * 单独一个类是为了让「解析」与「发请求」分开：解析逻辑能用手写的事件
+     * 序列直接测，不用起服务器。
+     */
+    private inner class StreamAccumulator {
+        private val content = StringBuilder()
+        private val reasoning = StringBuilder()
+
+        /** key 用 item_id（responses）或 index（chat），value 是累积中的一条调用。 */
+        private val calls = LinkedHashMap<String, CallAcc>()
+
+        /** Responses 的 reasoning item，按 item id 去重后原样保留。 */
+        private val rawItems = LinkedHashMap<String, String>()
+
+        private var finish: String? = null
+        private var failure: String? = null
+
+        // ---- Chat Completions ----
+
+        fun onChatEvent(
+            obj: JsonObject,
+            onReasoningDelta: (String) -> Unit,
+            onContentDelta: (String) -> Unit,
+        ) {
+            // usage / system 之类的没有 choices 的帧直接跳过
+            val choice = obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject ?: return
+            val delta = choice["delta"]?.jsonObject
+            delta?.forEachReasoning { seg ->
+                if (seg.isNotEmpty()) {
+                    reasoning.append(seg)
+                    runCatching { onReasoningDelta(seg) }
+                }
+            }
+            delta?.get("content")?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotEmpty() }?.let { seg ->
+                content.append(seg)
+                runCatching { onContentDelta(seg) }
+            }
+            delta?.get("tool_calls")?.jsonArray?.forEach { raw ->
+                val call = raw.jsonObject
+                val index = call["index"]?.jsonPrimitiveOrNull?.intOrNull ?: calls.size
+                val acc = calls.getOrPut("i$index") { CallAcc() }
+                call["id"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }?.let { acc.id = it }
+                call["function"]?.jsonObject?.let { fn ->
+                    fn["name"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }?.let { acc.name = it }
+                    fn["arguments"]?.jsonPrimitiveOrNull?.contentOrNull?.let { acc.arguments.append(it) }
+                }
+            }
+            choice["finish_reason"]?.jsonPrimitiveOrNull?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
+                finish = it
+            }
+        }
+
+        private fun JsonObject.forEachReasoning(block: (String) -> Unit) {
+            // DeepSeek / 大多数中转站用 reasoning_content，OpenRouter 用 reasoning，都接住。
+            val raw = get("reasoning_content") ?: get("reasoning") ?: return
+            val text = raw.jsonPrimitiveOrNull?.contentOrNull ?: return
+            if (text.isNotEmpty()) block(text)
+        }
+
+        // ---- Responses ----
+
+        fun onResponsesEvent(
+            obj: JsonObject,
+            onReasoningDelta: (String) -> Unit,
+            onContentDelta: (String) -> Unit,
+        ) {
+            when (obj.str("type").orEmpty()) {
+                "response.output_text.delta" -> {
+                    val seg = obj.str("delta").orEmpty()
+                    if (seg.isNotEmpty()) {
+                        content.append(seg)
+                        runCatching { onContentDelta(seg) }
+                    }
+                }
+
+                // 推理有两种下发方式：gpt-5 是 summary，o 系列是 reasoning_text。
+                "response.reasoning_summary_text.delta", "response.reasoning_text.delta" -> {
+                    val seg = obj.str("delta").orEmpty()
+                    if (seg.isNotEmpty()) {
+                        reasoning.append(seg)
+                        runCatching { onReasoningDelta(seg) }
+                    }
+                }
+
+                "response.output_item.added" -> {
+                    val item = obj.obj("item") ?: return
+                    if (item.str("type") == "function_call") {
+                        val acc = calls.getOrPut(keyOf(obj, item)) { CallAcc() }
+                        acc.itemId = item.str("id").orEmpty()
+                        // call_id 才是回传 function_call_output 时的配对键；
+                        // 少数实现只给 id，那就退回 id。
+                        val callId = item.str("call_id").orEmpty().ifBlank { acc.itemId }
+                        if (callId.isNotBlank()) acc.id = callId
+                        item.str("name").orEmpty().takeIf { it.isNotBlank() }?.let { acc.name = it }
+                        item.str("arguments").orEmpty().takeIf { it.isNotBlank() }?.let { acc.arguments.append(it) }
+                    }
+                }
+
+                "response.function_call_arguments.delta" -> {
+                    val acc = calls.getOrPut(keyOf(obj, null)) { CallAcc() }
+                    obj.str("delta").orEmpty().takeIf { it.isNotEmpty() }?.let { acc.arguments.append(it) }
+                }
+
+                "response.function_call_arguments.done" -> {
+                    val acc = calls[keyOf(obj, null)] ?: return
+                    obj.str("name").orEmpty().takeIf { it.isNotBlank() }?.let { acc.name = it }
+                    // done 里是完整参数：以它为准，避免 delta 丢帧导致 JSON 缺一段。
+                    obj.str("arguments").orEmpty().takeIf { it.isNotBlank() }?.let {
+                        acc.arguments.setLength(0)
+                        acc.arguments.append(it)
+                    }
+                }
+
+                "response.output_item.done" -> {
+                    val item = obj.obj("item") ?: return
+                    when (item.str("type")) {
+                        "function_call" -> {
+                            val acc = calls.getOrPut(keyOf(obj, item)) { CallAcc() }
+                            acc.itemId = item.str("id").orEmpty().ifBlank { acc.itemId }
+                            item.str("call_id").orEmpty().takeIf { it.isNotBlank() }?.let { acc.id = it }
+                            item.str("name").orEmpty().takeIf { it.isNotBlank() }?.let { acc.name = it }
+                            item.str("arguments").orEmpty().takeIf { it.isNotBlank() }?.let {
+                                acc.arguments.setLength(0)
+                                acc.arguments.append(it)
+                            }
+                        }
+
+                        "reasoning" -> remember(item)
+                        // 少数实现不发 output_text.delta，只在 item 里给成品：补一次。
+                        "message" -> if (content.isEmpty()) appendMessageText(item)
+                    }
+                }
+
+                "response.completed", "response.incomplete" -> {
+                    if (obj.str("type") == "response.incomplete") finish = "length"
+                    val resp = obj.obj("response") ?: return
+                    if (obj.str("type") != "response.incomplete" && resp.str("status") == "incomplete") {
+                        finish = "length"
+                    }
+                    readFinalResponse(resp)
+                }
+
+                "response.failed" -> {
+                    // 失败可能发生在已经流出一部分文本之后：不静默吞掉，
+                    // 否则用户看到半截回答、以为模型就答了这么多。
+                    val resp = obj.obj("response")
+                    failure = resp?.obj("error")?.str("message")
+                        ?: obj.obj("error")?.str("message")
+                        ?: "服务端返回 response.failed"
+                }
+
+                "error" -> {
+                    failure = obj.str("message")
+                        ?: obj.obj("error")?.str("message")
+                        ?: "流式响应返回 error 事件"
+                }
+            }
+        }
+
+        /** 收尾事件里的完整 output：既是兜底（没有 delta 的实现），也是 reasoning item 的来源。 */
+        private fun readFinalResponse(resp: JsonObject) {
+            val output = resp["output"] as? JsonArray ?: return
+            output.forEach { raw ->
+                val item = raw as? JsonObject ?: return@forEach
+                when (item.str("type")) {
+                    "reasoning" -> remember(item)
+                    "message" -> if (content.isEmpty()) appendMessageText(item)
+                    "function_call" -> {
+                        val callId = item.str("call_id").orEmpty().ifBlank { item.str("id").orEmpty() }
+                        if (callId.isBlank()) return@forEach
+                        // 已经按事件流攒过就不覆盖：流式那份是同一份内容。
+                        if (calls.values.any { it.id == callId }) return@forEach
+                        calls[callId] = CallAcc().apply {
+                            id = callId
+                            itemId = item.str("id").orEmpty()
+                            name = item.str("name").orEmpty()
+                            arguments.append(item.str("arguments").orEmpty())
+                        }
+                    }
+                }
+            }
+            resp.obj("error")?.str("message")?.takeIf { it.isNotBlank() }?.let { failure = it }
+        }
+
+        private fun appendMessageText(item: JsonObject) {
+            val parts = item["content"] as? JsonArray ?: return
+            parts.forEach { raw ->
+                val part = raw as? JsonObject ?: return@forEach
+                val text = part.str("text").orEmpty()
+                if (text.isNotEmpty()) content.append(text)
+            }
+        }
+
+        private fun remember(item: JsonObject) {
+            val id = item.str("id").orEmpty().ifBlank { "reasoning-" + rawItems.size }
+            rawItems[id] = item.toString()
+        }
+
+        /** 事件里的 item_id / output_index：同一个调用的 added / delta / done 要落到同一条上。 */
+        private fun keyOf(obj: JsonObject, item: JsonObject?): String {
+            val id = obj.str("item_id").orEmpty().ifBlank { item?.str("id").orEmpty() }
+            if (id.isNotBlank()) return id
+            val idx = (obj["output_index"] as? JsonPrimitive)?.intOrNull
+            return if (idx != null) "o$idx" else "o" + calls.size
+        }
+
+        fun toResult(protocol: ApiProtocol): ChatStreamResult {
+            failure?.let { throw ChatStreamException(it) }
+            val toolCalls = calls.values.mapIndexed { i, acc ->
+                ChatToolCall(
+                    id = acc.id.ifBlank { "call-$i" },
+                    name = acc.name,
+                    arguments = acc.arguments.toString().ifBlank { "{}" },
+                    itemId = acc.itemId,
+                )
+            }
+            // Responses 没有 finish_reason 字段，自己给一个：上层与界面都按这两个值判断。
+            val reason = finish ?: if (toolCalls.isEmpty()) "stop" else "tool_calls"
+            return ChatStreamResult(
+                content = content.toString(),
+                reasoning = reasoning.toString(),
+                toolCalls = toolCalls,
+                finishReason = reason,
+                rawItems = if (protocol == ApiProtocol.RESPONSES) rawItems.values.toList() else emptyList(),
+            )
+        }
+    }
+
+    private class CallAcc {
         var id: String = ""
+        var itemId: String = ""
         var name: String = ""
         val arguments = StringBuilder()
     }
@@ -244,6 +470,12 @@ class OpenAiStreamClient : java.io.Closeable {
 
 /** 流式请求失败。message 是给用户看的一句话。 */
 class ChatStreamException(message: String) : Exception(message)
+
+/** JSON 取值的小工具：两套协议的解析都要在 `JsonElement?` 上反复取字段。 */
+private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
+
+private fun JsonObject.str(key: String): String? =
+    (this[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 /**
  * Chat Completions 请求体组装。独立成纯函数是为了单测不用起服务器：
@@ -317,5 +549,158 @@ internal object ChatRequest {
             put("tool_call_id", toolCallId)
             put("content", content)
         }
+    }
+}
+
+/**
+ * Responses 请求体组装（`POST /v1/responses`）。
+ *
+ * 与 Chat Completions 的差别不是命名风格，而是完全不同的三套东西：
+ *
+ * | | Chat Completions | Responses |
+ * | --- | --- | --- |
+ * | 系统提示 | `messages[0].role=system` | 顶层 `instructions` |
+ * | 对话 | `messages[]` | `input[]`（消息与工具调用 item 混排） |
+ * | 工具定义 | `{type:function, function:{...}}` | `{type:function, name, parameters}`（扁平） |
+ * | 工具结果 | `{role:tool, tool_call_id}` | `{type:function_call_output, call_id}` |
+ * | 流事件 | `choices[].delta` | `response.output_text.delta` 等具名事件 |
+ *
+ * 这里有两个刻意的取舍：
+ * - **`store=false`**：不让服务端留存对话。代价是下一轮必须把完整历史
+ *   （含 reasoning item）重新发一遍——我们本来就是全量发的，没有额外成本。
+ * - **默认不发 `temperature`**：推理模型（o 系列 / gpt-5）收到它会直接 400，
+ *   而「参数不支持」的报错完全看不出是哪个字段的问题。只对明确的老模型发。
+ */
+internal object ResponsesRequest {
+
+    fun build(
+        config: CustomModelConfig,
+        messages: List<ChatMsg>,
+        toolSpecs: List<JsonObject>,
+    ): String = buildJsonObject {
+        put("model", config.modelId)
+        put("stream", true)
+        // 不存档：这个客户端的会话记录在本机，没必要让第三方端点再存一份。
+        put("store", false)
+
+        val instructions = messages.filterIsInstance<ChatMsg.System>()
+            .joinToString("\n\n") { it.content }
+            .trim()
+        if (instructions.isNotEmpty()) put("instructions", instructions)
+
+        put("input", buildJsonArray {
+            messages.forEach { m ->
+                when (m) {
+                    is ChatMsg.System -> Unit
+                    is ChatMsg.User -> addAll(m.toItems())
+                    is ChatMsg.Assistant -> addAll(m.toItems())
+                    is ChatMsg.ToolResult -> add(m.toItem())
+                }
+            }
+        })
+
+        if (toolSpecs.isNotEmpty()) {
+            put("tools", buildJsonArray { toolSpecs.forEach { add(functionTool(it)) } })
+            put("tool_choice", "auto")
+        }
+
+        if (ThinkingParams.looksClassic(config.modelId)) {
+            put("temperature", config.temperature.coerceIn(0.0, 2.0))
+        }
+        reasoningEffort(config)?.let { effort ->
+            putJsonObject("reasoning") { put("effort", effort) }
+        }
+    }.toString()
+
+    /**
+     * 要不要发思考强度、发哪一档。
+     *
+     * 默认的「中」不往普通模型上发：Responses 的 `reasoning.effort` 只对推理模型有意义，
+     * 别的模型收到多半回一句 400。所以只看两种情况——模型名像推理模型，
+     * 或者用户主动把档位调离了默认值（那说明他知道自己在干什么）。
+     */
+    private fun reasoningEffort(config: CustomModelConfig): String? {
+        val effort = ThinkingEffort.of(config.thinkingEffort)
+        if (!effort.enabled) return null
+        if (ThinkingParams.looksClassic(config.modelId)) return null
+        val explicit = config.thinkingEffort != ThinkingEffort.MEDIUM.key
+        return if (explicit || looksReasoning(config.modelId)) effort.key else null
+    }
+
+    /** 模型名像推理模型。宁可漏判（不发 effort）也不要错判（普通模型收到就 400）。 */
+    private fun looksReasoning(modelId: String): Boolean {
+        val id = modelId.lowercase()
+        return listOf("gpt-5", "o1", "o3", "o4", "codex", "reasoning").any { id.contains(it) }
+    }
+
+    /**
+     * Chat 形状的 tool spec → Responses 形状。
+     *
+     * 只搬必须的四个字段，不搬 `strict`：部分兼容实现不认识它，而它一旦被当作
+     * 「强制严格 schema」，参数里任何一点点不合规都会变成 400。
+     */
+    private fun functionTool(spec: JsonObject): JsonObject {
+        val fn = spec.obj("function") ?: return spec
+        return buildJsonObject {
+            put("type", "function")
+            fn.str("name")?.let { put("name", it) }
+            fn.str("description")?.let { put("description", it) }
+            put("parameters", fn["parameters"] ?: buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject { })
+            })
+        }
+    }
+
+    private fun ChatMsg.User.toItems(): List<JsonObject> = listOf(buildJsonObject {
+        put("role", "user")
+        if (images.isEmpty()) {
+            put("content", content)
+        } else {
+            // Responses 的 part 名字与 chat 不一样：input_text / input_image，
+            // 且 image_url 是字符串而不是 {url: ...} 对象。
+            put("content", buildJsonArray {
+                add(buildJsonObject {
+                    put("type", "input_text")
+                    put("text", content)
+                })
+                images.forEach { url ->
+                    add(buildJsonObject {
+                        put("type", "input_image")
+                        put("image_url", url)
+                    })
+                }
+            })
+        }
+    })
+
+    private fun ChatMsg.Assistant.toItems(): List<JsonObject> = buildList {
+        // reasoning item 必须原样带回：store=false 时服务端没有上一轮的上下文，
+        // 加密推理内容只在客户端手里，少一个下一轮就报「item 找不到」。
+        rawItems.forEach { raw ->
+            val item = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            if (item?.str("type") == "reasoning") add(item)
+        }
+        if (content.isNotBlank()) {
+            add(buildJsonObject {
+                put("role", "assistant")
+                put("content", content)
+            })
+        }
+        toolCalls.forEach { c ->
+            add(buildJsonObject {
+                put("type", "function_call")
+                if (c.itemId.isNotBlank()) put("id", c.itemId)
+                put("call_id", c.id)
+                put("name", c.name)
+                put("arguments", c.arguments.ifBlank { "{}" })
+            })
+        }
+    }
+
+    private fun ChatMsg.ToolResult.toItem(): JsonObject = buildJsonObject {
+        put("type", "function_call_output")
+        put("call_id", toolCallId)
+        put("output", content)
     }
 }

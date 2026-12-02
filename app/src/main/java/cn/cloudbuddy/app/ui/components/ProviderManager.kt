@@ -52,6 +52,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
+import cn.cloudbuddy.app.data.ApiProtocol
 import cn.cloudbuddy.app.data.CustomModel
 import cn.cloudbuddy.app.data.CustomModelCatalog
 import cn.cloudbuddy.app.data.EndpointResolver
@@ -129,7 +130,7 @@ fun ProviderManager(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                EndpointResolver.previewPath(p.baseUrl),
+                                EndpointResolver.previewPath(p.baseUrl, p.apiProtocol),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -357,17 +358,43 @@ fun ProviderDetailPage(
             modifier = Modifier.fillMaxWidth(),
             supportingText = {
                 Text(
-                    "填不填 /v1 都可以，请求将发往：" + EndpointResolver.previewPath(provider.baseUrl),
+                    "填不填 /v1 都可以，请求将发往：" +
+                        EndpointResolver.previewPath(provider.baseUrl, provider.apiProtocol),
                     style = MaterialTheme.typography.labelSmall
                 )
             }
         )
-        // 请求路径留空走统一规则；个别网关不在 /chat/completions 结尾时才需要动它。
+        // 协议：Chat Completions 与 Responses 的请求体没有一处相同，改路径改不过来。
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("接口协议", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "自动 = 地址以 /responses 结尾就用 Responses。选错会直接 HTTP 400。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(ApiProtocol.AUTO, ApiProtocol.CHAT, ApiProtocol.RESPONSES).forEach { option ->
+                    val active = ApiProtocol.of(provider.protocol) == option
+                    TextButton(onClick = { onUpdate(provider.copy(protocol = option.key)) }) {
+                        Text(if (active) "✓ " + option.label else option.label)
+                    }
+                }
+            }
+        }
+        // 请求路径留空走统一规则；个别网关的最后一段不是协议名时才需要动它。
         OutlinedTextField(
             value = provider.chatPath,
             onValueChange = { onUpdate(provider.copy(chatPath = it.trim())) },
             label = { Text("请求路径（留空自动）") },
-            placeholder = { Text(EndpointResolver.DEFAULT_PATH) },
+            placeholder = {
+                Text(
+                    if (provider.apiProtocol == ApiProtocol.RESPONSES) {
+                        EndpointResolver.DEFAULT_RESPONSES_PATH
+                    } else {
+                        EndpointResolver.DEFAULT_PATH
+                    }
+                )
+            },
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )

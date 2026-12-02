@@ -31,15 +31,23 @@ class CustomModelCatalog(
     /**
      * [userAgent] 与聊天请求共用同一份：按 UA 放行的网关，拉不到模型列表往往
      * 就是 UA 不对（聊天请求能过、列表 401 是同一个原因）。
+     *
+     * [protocol] 只影响前缀的剥法：`/v1/responses` 与 `/v1/chat/completions`
+     * 都挂在同一个 `/v1/models` 下，不能拿 "chat/completions" 去剥 responses 的地址。
      */
-    suspend fun fetch(baseUrl: String, apiKey: String, userAgent: String = ""): Result =
+    suspend fun fetch(
+        baseUrl: String,
+        apiKey: String,
+        userAgent: String = "",
+        protocol: ApiProtocol = ApiProtocol.AUTO,
+    ): Result =
         withContext(Dispatchers.IO) {
         if (baseUrl.isBlank()) return@withContext Result(emptyList(), "先填接口地址")
         if (apiKey.isBlank()) return@withContext Result(emptyList(), "先填 API Key")
 
         // 用归一化后的地址，别在用户已经写了 /v1 的地址后面再拼一层；
         // 也别在裸域名上直接拼 /models（OpenAI 这类端点只在 /v1 下有）。
-        val url = EndpointResolver.modelsUrl(baseUrl)
+        val url = EndpointResolver.modelsUrl(baseUrl, protocol)
         val request = Request.Builder()
             .url(url)
             .addHeader("Authorization", "Bearer " + apiKey)

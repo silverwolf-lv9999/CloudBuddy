@@ -40,6 +40,13 @@ data class CustomModelConfig(
      * 非空时：http(s) 开头当完整 URL，否则当相对 origin 的路径。
      */
     val chatPathOverride: String = "",
+    /**
+     * 接口协议。空串 = 自动（地址以 `/responses` 结尾就用 Responses）。
+     *
+     * 不是配置洁癖：两套协议的请求体与流事件没有一处相同，选错不是「效果差一点」，
+     * 而是服务端直接 400 ——用户只会看到「Key 明明是对的却用不了」。
+     */
+    val protocol: String = "",
     /** 提供商的自定义请求头，逐条加在 Authorization 之外。 */
     val extraHeaders: Map<String, String> = emptyMap(),
     /**
@@ -56,20 +63,41 @@ data class CustomModelConfig(
 ) {
     val usable: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && modelId.isNotBlank()
 
+    /**
+     * 实际使用的协议：显式选择优先，否则看**最终请求地址**的结尾
+     * （见 [EndpointResolver.detect]）。
+     *
+     * 用最终地址而不是 baseUrl 判断：用户完全可能只把 `v1/responses` 填进
+     * 「请求路径」里，地址栏仍是裸域名——那种填法下只看 baseUrl 会一直判成
+     * chat，然后拿 chat 的解析器去读 responses 的事件流，界面上就是「一句话都没有」。
+     */
+    val effectiveProtocol: ApiProtocol
+        get() = EndpointResolver.protocolOf(streamUrl, ApiProtocol.of(protocol))
+
     /** 归一化后的端点，见 [EndpointResolver]。 */
-    val endpoint: EndpointResolver.Resolved get() = EndpointResolver.resolve(baseUrl)
+    val endpoint: EndpointResolver.Resolved
+        get() = EndpointResolver.resolve(baseUrl, ApiProtocol.of(protocol))
 
     /** 流式请求的最终 URL：chatPathOverride 优先，其余走统一拼接规则。 */
     val streamUrl: String
         get() {
             val override = chatPathOverride.trim()
+            // 覆盖项是完整 URL 时原样使用：这是用户明确写死的地址，
+            // 再去按协议「补最后一段」等于篡改他的输入。
+            if (override.startsWith("http://") || override.startsWith("https://")) return override
             if (override.isNotEmpty()) {
-                if (override.startsWith("http://") || override.startsWith("https://")) return override
-                val origin = EndpointResolver.resolve(baseUrl).baseUrl
-                if (origin.isNotBlank()) return origin.trimEnd('/') + "/" + override.trimStart('/')
+                // 覆盖项本身也带着协议信息：地址栏留空、只在路径里填了
+                // `v1/responses` 时，光看 baseUrl 是猜不出来的。
+                val origin = EndpointResolver.resolve(baseUrl, ApiProtocol.of(protocol)).baseUrl
+                val full = if (origin.isNotBlank()) {
+                    origin.trimEnd('/') + "/" + override.trimStart('/')
+                } else {
+                    override
+                }
+                return full
             }
             val resolved = endpoint
-            return resolved.baseUrl.trimEnd('/') + "/" + resolved.chatCompletionsPath.trimStart('/')
+            return resolved.baseUrl.trimEnd('/') + "/" + resolved.requestPath.trimStart('/')
         }
 
     /** 实际下发给模型的系统提示词：片段 → 全局提示词（含沙箱规则）→ 片段。 */

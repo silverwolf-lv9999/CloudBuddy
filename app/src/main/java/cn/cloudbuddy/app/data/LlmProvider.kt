@@ -12,8 +12,8 @@ import java.util.UUID
  * ProviderSetting 结构拆开：提供商是独立实体，模型挂在提供商下面，
  * 会话选模型时按「提供商 + 模型」唯一定位。
  *
- * 协议目前只支持 OpenAI Chat Completions 一种（自研引擎 [OpenAiStreamClient]
- * 的范围）；Claude / Gemini 原生协议要接时再给这里加子类。
+ * 协议支持 OpenAI 的两套：Chat Completions 与 Responses（见 [ApiProtocol]）；
+ * Claude / Gemini 原生协议要接时再给这里加子类。
  */
 data class LlmProvider(
     /** 稳定标识。模型与选型都引用它，改名字不影响已选的模型。 */
@@ -42,8 +42,22 @@ data class LlmProvider(
      * DSH 官方 dsh-user-agent 插件与 RikkaHub 的 provider 配置做的。
      */
     val userAgent: String = "",
+    /**
+     * 接口协议。空串 = 自动（地址以 `/responses` 结尾就用 Responses）。
+     *
+     * 单独一档而不是让用户去改「请求路径」：把路径改成 `/v1/responses` 只会改地址，
+     * 请求体还是 `messages`，服务端照样 400 —— 用户完全看不出问题出在哪。
+     */
+    val protocol: String = "",
 ) {
     val usable: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank()
+
+    /** 实际使用的协议，见 [ApiProtocol]（显式优先，否则按地址猜）。 */
+    val apiProtocol: ApiProtocol
+        get() = EndpointResolver.protocolOf(
+            if (chatPath.isNotBlank()) chatPath else baseUrl,
+            ApiProtocol.of(protocol),
+        )
 
     /** 选择键里的紧凑形态，模型卡与聊天选择器显示用。 */
     val label: String get() = name.trim().ifBlank { baseUrl.take(24) }
@@ -57,6 +71,8 @@ data class LlmProvider(
         .put("chatPath", chatPath)
         // 空 UA 不落盘：老数据的 decode 会自然得到 ""，写进去只是多一个空字段。
         .putOpt("userAgent", userAgent.takeIf { it.isNotBlank() })
+        // 同上：auto（空串）不落盘，decode 自然得到 ""。
+        .putOpt("protocol", protocol.takeIf { it.isNotBlank() })
         .put("headers", JSONObject(headers))
 
     companion object {
@@ -87,6 +103,7 @@ data class LlmProvider(
                         chatPath = o.optString("chatPath").trim(),
                         headers = headers,
                         userAgent = o.optString("userAgent").trim(),
+                        protocol = o.optString("protocol").trim(),
                     )
                 )
             }

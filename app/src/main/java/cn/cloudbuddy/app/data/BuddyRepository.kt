@@ -1443,7 +1443,7 @@ class BuddyRepository(val settings: AppSettings) {
         _ui.value = _ui.value.copy(modelsLoading = true, modelError = null)
         val provider = providerId.takeIf { it.isNotBlank() }?.let { settings.providerOf(it) }
         val r = if (provider != null) {
-            catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent)
+            catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent, provider.apiProtocol)
         } else {
             catalog.fetch(settings.customBaseUrl, settings.customApiKey)
         }
@@ -1564,14 +1564,14 @@ class BuddyRepository(val settings: AppSettings) {
      * 候选清单是该界面的本地状态，加入时才落到「我的模型」。
      */
     suspend fun fetchProviderModels(provider: LlmProvider): CustomModelCatalog.Result =
-        catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent)
+        catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent, provider.apiProtocol)
 
     /**
      * 测试一个提供商的连通性：拉一次 /models，拿真实 HTTP 状态与错误详情。
      * 与模型拉取同一通道，报错口径一致，用户不用学两套。
      */
     suspend fun testProvider(provider: LlmProvider): CustomModelCatalog.Result =
-        catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent)
+        catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent, provider.apiProtocol)
 
     /** 把「我的模型」与当前选中值同步到界面。改完必须调，否则要等下次重启才看见。 */
     fun publishCustomModels() {
