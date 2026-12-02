@@ -480,4 +480,54 @@ class TimelineProjectionTest {
 
         assertEquals(listOf("a0"), finals.map { it.message.id })
     }
+    /**
+     * 思考事件晚于正文到达时（Responses 的部分实现就是这样），折叠条不能掉到回答下面。
+     *
+     * 数据层按到达顺序落库，顺序是「正文 → 思考」；显示上必须还原成「思考 → 正文」，
+     * 否则用户看到的是一条悬在最终回答后面、看起来属于下一轮的步骤条。
+     */
+    @Test
+    fun `thought arriving after the answer still shows before it`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "测试", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "收到，测试正常。", turn = 0),
+            msg("t0", ChatRole.THOUGHT, "先检查一下环境", turn = 0)
+        )
+
+        for (mode in listOf(FoldMode.WHOLE, FoldMode.BODY)) {
+            val items = projectTimeline(messages, mode)
+            val singleAt = items.indexOfFirst { it is ChatItem.Single && it.message.id == "a0" }
+            val stepsAt = items.indexOfFirst { it is ChatItem.Steps }
+            assertTrue("$mode 下应当有折叠条", stepsAt >= 0)
+            assertTrue("$mode 下折叠条应在回答之前，实际 $items", stepsAt < singleAt)
+            assertEquals("a0", (items[singleAt] as ChatItem.Single).message.id)
+            assertTrue("$mode 下回答仍是最终回答", (items[singleAt] as ChatItem.Single).finalAnswer)
+            // 思考没有被丢掉，只是挪了位置
+            assertEquals(
+                listOf("t0"),
+                (items[stepsAt] as ChatItem.Steps).steps.map { it.id }
+            )
+        }
+    }
+
+    /** 工具调用不跟着挪：它是执行顺序，挪了时间轴就说谎。 */
+    @Test
+    fun `tool calls keep their place after the answer`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "部署", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "我先看一下", turn = 0),
+            msg("c0", ChatRole.TOOL, "运行命令", turn = 0, toolState = ToolState.DONE),
+            msg("t0", ChatRole.THOUGHT, "想一下", turn = 0)
+        )
+
+        val items = projectTimeline(messages, FoldMode.BODY)
+        val ids = items.map { item ->
+            when (item) {
+                is ChatItem.Single -> item.message.id
+                is ChatItem.Steps -> item.steps.map { it.id }.joinToString(",")
+            }
+        }
+        // 思考挪到正文前，工具仍留在正文后
+        assertEquals(listOf("u0", "t0", "a0", "c0"), ids)
+    }
 }

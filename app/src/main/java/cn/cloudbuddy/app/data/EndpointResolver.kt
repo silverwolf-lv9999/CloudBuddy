@@ -11,10 +11,10 @@ package cn.cloudbuddy.app.data
  * [AUTO] 按地址猜（见 [EndpointResolver.detect]），猜的依据就是用户填的路径：
  * 填了 `/v1/responses` 就是要 Responses，这是不会再变的约定。
  */
-enum class ApiProtocol(val key: String, val label: String) {
-    AUTO("", "自动"),
-    CHAT("chat", "Chat Completions"),
-    RESPONSES("responses", "Responses");
+enum class ApiProtocol(val key: String, val label: String, val short: String) {
+    AUTO("", "自动", "自动"),
+    CHAT("chat", "Chat Completions", "Chat"),
+    RESPONSES("responses", "Responses", "Responses");
 
     companion object {
         fun of(raw: String?): ApiProtocol {

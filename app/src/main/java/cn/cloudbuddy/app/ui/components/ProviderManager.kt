@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -290,6 +292,7 @@ fun ProviderDetailPage(
     onFetch: suspend (LlmProvider) -> CustomModelCatalog.Result,
 ) {
     var removing by remember { mutableStateOf(false) }
+    var protocolDialog by remember { mutableStateOf(false) }
     var pickerOpen by remember { mutableStateOf(false) }
     var manualOpen by remember { mutableStateOf(false) }
     var expandedId by remember { mutableStateOf<String?>(null) }
@@ -365,18 +368,71 @@ fun ProviderDetailPage(
             }
         )
         // 协议：Chat Completions 与 Responses 的请求体没有一处相同，改路径改不过来。
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("接口协议", style = MaterialTheme.typography.titleSmall)
+        //
+        // 不做成一排 chip：三个选项里 "Chat Completions" 本身就 16 个字符，
+        // 窄屏（手表 / 分屏）上会被压成两行——"Respon / ses"。改成一整行可点的
+        // 设置项，选项挪进弹窗，宽度不再影响排版，还能给每项写一句说明。
+        val protocol = ApiProtocol.of(provider.protocol)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { protocolDialog = true }
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("接口协议", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "自动 = 按地址结尾判断；选错会直接 HTTP 400",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Text(
-                "自动 = 地址以 /responses 结尾就用 Responses。选错会直接 HTTP 400。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                protocol.short,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf(ApiProtocol.AUTO, ApiProtocol.CHAT, ApiProtocol.RESPONSES).forEach { option ->
-                    val active = ApiProtocol.of(provider.protocol) == option
-                    TextButton(onClick = { onUpdate(provider.copy(protocol = option.key)) }) {
-                        Text(if (active) "✓ " + option.label else option.label)
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = "选择接口协议",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (protocolDialog) {
+            AdaptiveDialog(
+                onDismissRequest = { protocolDialog = false },
+                title = "接口协议",
+                confirmButton = {
+                    TextButton(onClick = { protocolDialog = false }) { Text("关闭") }
+                },
+                dismissButton = {},
+            ) {
+                protocolOptions.forEach { (option, desc) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onUpdate(provider.copy(protocol = option.key))
+                                protocolDialog = false
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // 点击整个行，按钮只当指示器：onClick 传 null 免得出现两个点击目标。
+                        RadioButton(selected = protocol == option, onClick = null)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(option.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -1010,3 +1066,10 @@ private fun ModelRow(
         }
     }
 }
+
+/** 协议选项与各自的说明。三个选项共用一个弹窗，文案只在这里维护一份。 */
+private val protocolOptions: List<Pair<ApiProtocol, String>> = listOf(
+    ApiProtocol.AUTO to "看地址结尾：/responses 结尾就用 Responses，其余用 Chat Completions",
+    ApiProtocol.CHAT to "/v1/chat/completions：请求发 messages，流是 choices.delta",
+    ApiProtocol.RESPONSES to "/v1/responses：请求发 input，流是 response.* 事件（o 系列 / gpt-5 常用）",
+)

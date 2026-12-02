@@ -103,17 +103,20 @@ private fun projectWholeTurn(
     } else {
         turnMessages.indexOfLast { it.isAnswerText() }
     }
+    // 有些服务端把 reasoning 放在正文之后发（见 [liftTrailingThoughts]），
+    // 落库顺序就是「答完了才想」，显示顺序在这里按语义纠正。
+    val ordered = liftTrailingThoughts(turnMessages, displayIndex)
+    val answerId = displayIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
+    val footerId = footerIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
     var stepsEmitted = false
-    turnMessages.forEachIndexed { index, message ->
+    ordered.forEach { message ->
         when {
             message.role == ChatRole.USER -> items += ChatItem.Single(message)
-            index == displayIndex ->
-                items += ChatItem.Single(message, finalAnswer = index == footerIndex)
+            message.id == answerId ->
+                items += ChatItem.Single(message, finalAnswer = message.id == footerId)
             stepsEmitted -> Unit
             else -> {
-                val steps = turnMessages.filterIndexed { i, m ->
-                    i != displayIndex && m.role != ChatRole.USER
-                }
+                val steps = ordered.filter { it.id != answerId && it.role != ChatRole.USER }
                 items += ChatItem.Steps(message.turn, steps)
                 stepsEmitted = true
             }
@@ -129,6 +132,9 @@ private fun projectBodyPreservingTurn(
     // 这一轮的最后一段正文才是「最终回答」：底部操作区只给它，中间段落照常显示
     // 但不挂分隔线与复制入口，否则一条回答被切成好几截。
     val finalIndex = finalAnswerIndex(turnMessages, finished)
+    val lastAnswer = if (finalIndex >= 0) finalIndex else turnMessages.indexOfLast { it.isAnswerText() }
+    val ordered = liftTrailingThoughts(turnMessages, lastAnswer)
+    val finalId = finalIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
     var buffer = mutableListOf<ChatMessage>()
     var ordinal = 0
     fun flush() {
@@ -136,17 +142,42 @@ private fun projectBodyPreservingTurn(
         items += ChatItem.Steps(turnMessages.first().turn, buffer.toList(), ordinal++)
         buffer = mutableListOf()
     }
-    turnMessages.forEachIndexed { index, message ->
+    ordered.forEach { message ->
         when (message.role) {
             // 用户消息与正文都要露出来；正文之前的思考/工具先结算成一条折叠条。
             ChatRole.USER, ChatRole.ASSISTANT -> {
                 flush()
-                items += ChatItem.Single(message, finalAnswer = index == finalIndex)
+                items += ChatItem.Single(message, finalAnswer = message.id == finalId)
             }
             ChatRole.THOUGHT, ChatRole.TOOL -> buffer += message
         }
     }
     flush()
+}
+
+/**
+ * 把「拖在正文后面的思考」挪到这段正文之前。
+ *
+ * 正常顺序是「先想、再答」，但 Responses 协议下 reasoning 事件何时发由服务端决定：
+ * 有些实现（以及一部分中转）把 reasoning delta 放在文本 delta 之后统一发。
+ * 数据层按到达顺序落库，界面上就成了「回答已经写完，思考才转出来」——
+ * 折叠条跑到最终回答**下面**，看起来像是下一轮的步骤，而这一轮的过程凭空消失了。
+ *
+ * 只挪思考、不挪工具：工具调用的顺序就是执行顺序，挪了会让时间轴说谎；
+ * 而思考的位置只表达「答之前想了什么」，前置是它本来的语义。
+ * 只改显示，不动落库数据。
+ */
+private fun liftTrailingThoughts(list: List<ChatMessage>, answerIndex: Int): List<ChatMessage> {
+    if (answerIndex < 0 || answerIndex >= list.lastIndex) return list
+    val tail = list.subList(answerIndex + 1, list.size)
+    val thoughts = tail.filter { it.role == ChatRole.THOUGHT }
+    if (thoughts.isEmpty()) return list
+    return buildList {
+        addAll(list.subList(0, answerIndex))
+        addAll(thoughts)
+        add(list[answerIndex])
+        tail.filterTo(this) { it.role != ChatRole.THOUGHT }
+    }
 }
 
 /** 这是一段要露出来的正文（不是失败留痕）。流式中的也算，用户要看着它长出来。 */
@@ -166,10 +197,15 @@ private fun ChatMessage.isAnswerText(): Boolean =
  */
 private fun finalAnswerIndex(turnMessages: List<ChatMessage>, finished: Boolean): Int {
     if (!finished) return -1
-    val last = turnMessages.lastOrNull() ?: return -1
+    // 尾部拖着的思考不算「最后一个条目」：它既不是回答，也不代表模型还在干活。
+    // 有些服务端（Responses 的一部分实现 / 中转）把 reasoning 事件放在文本之后发，
+    // 用 last() 判断会让这一轮白白丢掉最终回答——正文下面既没有分隔线也没有复制入口。
+    val index = turnMessages.indexOfLast { it.role != ChatRole.THOUGHT }
+    if (index < 0) return -1
+    val last = turnMessages[index]
     if (last.role != ChatRole.ASSISTANT) return -1
     if (last.failed || last.streaming || last.text.isBlank()) return -1
-    return turnMessages.lastIndex
+    return index
 }
 
 /**
