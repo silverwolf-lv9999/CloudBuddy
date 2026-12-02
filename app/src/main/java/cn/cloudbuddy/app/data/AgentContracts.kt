@@ -94,7 +94,8 @@ data class CustomModelConfig(
             3. 找文件用 find，找内容用 grep（可以带 glob 只搜某类文件），
             不要用 run_shell 拼 ls / cat 满目录翻。
             4. 读文件用 read_file。长文件它会告诉你「还有多少行没读」，用 offset 接着读；
-            不要用 cat 把整个文件打到上下文里。
+            要精确读某一段就带上 lines（「第 120-160 行」= offset=120, lines=41），
+            不要靠猜 maxChars 去凑行数，也不要改用 sed/cat 把整篇打出来。
             5. 修改已有文件用 edit_file（精确替换）；只有新建文件或整篇重写才用 write_file。
             edit_file 的 oldText 必须与原文逐字符一致（含缩进），默认要求唯一匹配；
             一次要改好几处就用 multi_edit，不要连着调多次 edit_file。
@@ -104,6 +105,8 @@ data class CustomModelConfig(
             8. 长任务（编译、装依赖）给 run_shell 传更大的 timeoutSec（上限 900 秒）。
             9. 多步任务先列清单：任务超过三步时，先用 todo_write 把步骤写下来，
             每完成一步更新一次。清单会一直显示在你后面的上下文里，不要在回复里重复它。
+            全部做完时要**再更新一次**把所有项标成已完成，再给结论——清单会带进下一轮，
+            留一项没勾，下一轮的你会以为那一步还没做。
         """.trimIndent()
 
         /** 回答风格规则；用户自定义系统提示词时由用户接管，这一段不再追加。 */

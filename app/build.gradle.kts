@@ -35,11 +35,11 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.1
-        // （versionCode 43），这一版修「复制全部」出现在过程叙述里的问题，走修订号 1.7.2 / 44。
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.2
+        // （versionCode 44），这一版修真机跑测暴露的两处工具缺口，走修订号 1.7.3 / 45。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 44
-        versionName = "1.7.2"
+        versionCode = 45
+        versionName = "1.7.3"
         vectorDrawables { useSupportLibrary = true }
     }
 

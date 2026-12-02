@@ -21,7 +21,7 @@ internal object TodoTools {
             维护这次任务的清单。任务超过三步（要看几个文件、改几处、跑构建、再看报错）时
             先把它写下来，之后每完成一步就更新一次状态。
             清单会一直显示在你后面的上下文里，所以**不要**在回复正文里重复它。
-            全部完成时可以再一次传空数组清空清单。
+            全部做完后再更新一次，把每一项标成已完成（也可以传空数组直接清空）。
         """.trimIndent()
         override val safety = ToolSafety.WRITE
         override val parameters: JsonObject = Schema.obj(
@@ -59,7 +59,10 @@ internal object TodoTools {
                     items.forEachIndexed { i, it ->
                         append(if (it.done) "- [x] " else "- [ ] ").append(i + 1).append(". ").append(it.text).append('\n')
                     }
-                    append("\n继续做下一项；全部完成时不用再调这个工具，直接给结论。")
+                    // 早先这里写的是「全部完成时不用再调这个工具，直接给结论」，
+                    // 模型照着做了：清单永远停在倒数第二步，而这份清单会带进下一轮
+                    // 系统提示，下一轮看到「未完成 1 项」又去把已经做完的事重做一遍。
+                    append("\n继续做下一项。全部做完时再调一次这个工具、把每一项都标成已完成，然后给结论。")
                 }
             )
         }

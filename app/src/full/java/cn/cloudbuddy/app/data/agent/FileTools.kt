@@ -90,13 +90,20 @@ internal object FileTools {
         override val description = """
             读取沙箱内某个文件的文本内容，返回「从第几行到第几行」，并提示还有多少行没读。
             默认从头读、最多 20000 字；文件长时用 offset 往下翻，**不要**用 run_shell cat 整篇打出来。
-            想知道文件有多少行、多大，可以直接传 offset=1、maxChars=1 先看头部信息。
+            **要精确读某一段就用 lines**：「读第 120 到 160 行」= offset=120, lines=41。
+            不传 lines 时按 maxChars 截断，行数就不确定了——不要靠猜 maxChars 去凑行数。
+            想知道文件有多少行，可以传 offset=1、maxChars=1 先看头部信息。
         """.trimIndent()
         override val safety = ToolSafety.READ_ONLY
         override val parameters: JsonObject = Schema.obj(
             mapOf(
                 "path" to Schema.str("文件路径，相对 ${ToolContext.WORKDIR} 或绝对路径"),
                 "offset" to Schema.int("从第几行开始读（1 起），默认 1", min = 1),
+                "lines" to Schema.int(
+                    "最多返回多少行；与 maxChars 谁先到就停。精确读某一段时用它与 offset 配合",
+                    min = 1,
+                    max = 20_000,
+                ),
                 "maxChars" to Schema.int("最多返回多少字符，默认 20000", min = 1, max = 200_000),
             ),
             required = listOf("path"),
@@ -107,6 +114,9 @@ internal object FileTools {
             path = sys.argv[1]
             start = int(sys.argv[2]) if len(sys.argv) > 2 else 1
             maxchars = int(sys.argv[3]) if len(sys.argv) > 3 else 20000
+            # 0 = 不限行数（只按字符预算停）。模型要「只读第 120-160 行」时，
+            # 光有字符预算就只能猜 maxChars，猜三次才凑准——它最后干脆绕开工具用 sed。
+            maxlines = int(sys.argv[4]) if len(sys.argv) > 4 else 0
             try:
                 size = os.path.getsize(path)
             except FileNotFoundError:
@@ -135,7 +145,7 @@ internal object FileTools {
                         total += 1
                         if total < start:
                             continue
-                        if used < maxchars:
+                        if used < maxchars and (maxlines <= 0 or len(out) < maxlines):
                             out.append(line)
                             used += len(line)
             except Exception as e:
@@ -165,7 +175,10 @@ internal object FileTools {
                 ?: return ToolResult.fail("缺少 path 参数：要读哪个文件")
             val offset = (args.intOf("offset") ?: 1).coerceAtLeast(1)
             val maxChars = (args.intOf("maxChars") ?: 20_000).coerceIn(1, 200_000)
-            val cmd = ShellTools.pyCommand(SCRIPT, path, offset.toString(), maxChars.toString())
+            val lines = (args.intOf("lines") ?: 0).coerceIn(0, 20_000)
+            val cmd = ShellTools.pyCommand(
+                SCRIPT, path, offset.toString(), maxChars.toString(), lines.toString()
+            )
             return ctx.runToolResult(name, path, cmd)
         }
 

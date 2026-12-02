@@ -132,6 +132,26 @@ class CloudToolsTest {
     }
 
     @Test
+    fun `read_file 提供 lines 用于精确按行读取`() {
+        val tool = CloudTools.all().first { it.name == "read_file" }
+        val props = tool.parameters["properties"]?.jsonObject.orEmpty()
+        // 只有 maxChars 时，模型要「只读第 120-160 行」就只能猜字符预算；
+        // 实测它连试三次（读到 163/159/161 行）后放弃工具、改用 sed。
+        assertTrue("read_file 缺少 lines 参数", "lines" in props)
+        assertTrue("offset 与 lines 应能配合精确读取", "offset" in props)
+        // 描述里必须点名 lines，否则模型不会用
+        assertTrue("描述里没提 lines", "lines" in tool.description)
+    }
+
+    @Test
+    fun `清单工具提醒模型收尾时把清单勾满`() {
+        val tool = CloudTools.all().first { it.name == "todo_write" }
+        // 早先的返回语写的是「全部完成时不用再调这个工具，直接给结论」，
+        // 模型照做后清单永远停在倒数第二步，而这份清单会带进下一轮系统提示。
+        assertTrue("todo_write 应要求收尾时更新清单", "标成已完成" in tool.description)
+    }
+
+    @Test
     fun `工具上下文默认按策略限制超时上限`() {
         // 常量本身是契约：run_shell 的 schema 上限与执行时的 coerce 必须一致
         assertTrue(ToolContext.MAX_TIMEOUT >= ToolContext.DEFAULT_TIMEOUT)

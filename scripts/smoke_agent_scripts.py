@@ -133,6 +133,13 @@ def main():
     io.open(src, "w", encoding="utf-8").write("".join("第 %d 行\n" % i for i in range(1, 11)))
     rc, out, err = run_script(tmp, "ReadFile", args=(src, "1", "1000"))
     ok &= (rc == 0 and "返回第 1-10 行" in out) or fail("read_file 正常读：rc=%d out=%r err=%r" % (rc, out, err))
+    # 精确读某一段：offset + lines 必须刚好 5 行，字符预算给足也不该多读。
+    # 这是模型猜了三次 maxChars 才凑准的那条路径（第 4 个参数上线前不成立）。
+    rc, out, err = run_script(tmp, "ReadFile", args=(src, "3", "200000", "5"))
+    ok &= (rc == 0 and "返回第 3-7 行" in out) or fail("read_file lines 精确读取：rc=%d out=%r" % (rc, out))
+    # lines 超过剩余行数时应停在末尾，不能报错
+    rc, out, err = run_script(tmp, "ReadFile", args=(src, "8", "200000", "50"))
+    ok &= (rc == 0 and "返回第 8-10 行" in out) or fail("read_file lines 越界：rc=%d out=%r" % (rc, out))
     rc, out, err = run_script(tmp, "ReadFile", args=(src, "99", "100"))
     ok &= (rc == 0 and "超出文件末尾" in out) or fail("read_file offset 越界：rc=%d out=%r" % (rc, out))
     rc, out, err = run_script(tmp, "ReadFile", args=(os.path.join(tmp, "nope"), "1", "10"))
