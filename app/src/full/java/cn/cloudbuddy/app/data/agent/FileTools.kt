@@ -1,0 +1,353 @@
+package cn.cloudbuddy.app.data.agent
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import java.util.Base64
+
+/**
+ * 文件类工具：读、写、追加、精确替换、批量替换。
+ *
+ * 全部走沙箱里的 python3，而不是 `cat` / `sed`：
+ *  - 读取要能按行分段（否则长文件只能整篇灌进上下文，白烧 token）；
+ *  - 替换要能判断「匹配了几处」并在多处匹配时拒绝执行（sed 会默默全换）；
+ *  - 内容里的引号、反斜杠、中文不能经过 shell 二次解释。
+ *
+ * 内容用 base64 分块写进临时文件再交给 python 解码：Linux 单个命令行参数
+ * 上限是 128KB（MAX_ARG_STRLEN），一个大文件直接当参数传会报
+ * `Argument list too long` —— 而那正是模型写长文件时最常撞的墙。
+ */
+internal object FileTools {
+
+    fun all(): List<AgentTool> = listOf(ReadFile, WriteFile, AppendFile, EditFile, MultiEdit)
+
+    /** 单次 payload 分块大小（base64 字符数），留足余量给 128KB 的参数上限 */
+    private const val CHUNK = 60_000
+
+    /**
+     * 把一段文本放进临时文件，再让 python 脚本去读它。
+     *
+     * 返回一条完整命令：写临时文件 → 跑脚本（临时文件路径是 argv[1]）→ 删掉。
+     */
+    fun pyWithPayload(script: String, payload: String, vararg args: String): String {
+        val b64 = Base64.getEncoder().encodeToString(payload.toByteArray(Charsets.UTF_8))
+        val scriptB64 = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_8))
+        val quotedArgs = args.joinToString(" ") { ShellQuote.quote(it) }
+        return buildString {
+            append("cd ").append(ShellQuote.quote(ToolContext.WORKDIR)).append(" && ")
+            append("tmp=/tmp/.cb_payload.$$; : > \"\$tmp\"; ")
+            b64.chunked(CHUNK).forEach { chunk ->
+                append("printf %s ").append(ShellQuote.quote(chunk)).append(" >> \"\$tmp\"; ")
+            }
+            append("echo ").append(ShellQuote.quote(scriptB64)).append(" | base64 -d | python3 - \"\$tmp\" ")
+            append(quotedArgs).append("; rc=\$?; rm -f \"\$tmp\"; exit \$rc")
+        }
+    }
+
+    // ---------------- read_file ----------------
+
+    object ReadFile : AgentTool {
+        override val name = "read_file"
+        override val description = """
+            读取沙箱内某个文件的文本内容，返回「从第几行到第几行」，并提示还有多少行没读。
+            默认从头读、最多 20000 字；文件长时用 offset 往下翻，**不要**用 run_shell cat 整篇打出来。
+            想知道文件有多少行、多大，可以直接传 offset=1、maxChars=1 先看头部信息。
+        """.trimIndent()
+        override val safety = ToolSafety.READ_ONLY
+        override val parameters: JsonObject = Schema.obj(
+            mapOf(
+                "path" to Schema.str("文件路径，相对 ${ToolContext.WORKDIR} 或绝对路径"),
+                "offset" to Schema.int("从第几行开始读（1 起），默认 1", min = 1),
+                "maxChars" to Schema.int("最多返回多少字符，默认 20000", min = 1, max = 200_000),
+            ),
+            required = listOf("path"),
+        )
+
+        private val SCRIPT = """
+            import sys, io
+            path = sys.argv[1]
+            start = int(sys.argv[2]) if len(sys.argv) > 2 else 1
+            maxchars = int(sys.argv[3]) if len(sys.argv) > 3 else 20000
+            try:
+                with io.open(path, 'r', encoding='utf-8', errors='replace') as f:
+                    lines = f.readlines()
+            except FileNotFoundError:
+                print("ERROR: 文件不存在: " + path); sys.exit(1)
+            except IsADirectoryError:
+                print("ERROR: 这是目录，用 list_dir 或 tree 查看: " + path); sys.exit(1)
+            except Exception as e:
+                print("ERROR: 读取失败: " + str(e)); sys.exit(1)
+            total = len(lines)
+            i = max(0, start - 1)
+            out = []
+            used = 0
+            while i < total and used < maxchars:
+                out.append(lines[i]); used += len(lines[i]); i += 1
+            first = max(1, start)
+            print("[%s] 返回第 %d-%d 行（共 %d 行，%d 字）" % (path, first, i, total, used))
+            if not out:
+                print("（已到文件末尾，没有更多内容）")
+            else:
+                sys.stdout.write(''.join(out))
+                if not ''.join(out).endswith("\n"):
+                    sys.stdout.write("\n")
+            if i < total:
+                print("…（后面还有 %d 行，用 offset=%d 继续读）" % (total - i, i + 1))
+        """.trimIndent()
+
+        override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
+            val path = args.strOf("path")
+                ?: return ToolResult.fail("缺少 path 参数：要读哪个文件")
+            val offset = (args.intOf("offset") ?: 1).coerceAtLeast(1)
+            val maxChars = (args.intOf("maxChars") ?: 20_000).coerceIn(1, 200_000)
+            val cmd = ShellTools.pyCommand(SCRIPT, path, offset.toString(), maxChars.toString())
+            return ToolResult(true, ctx.runTool(name, path, cmd))
+        }
+
+        override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
+    }
+
+    // ---------------- write_file ----------------
+
+    object WriteFile : AgentTool {
+        override val name = "write_file"
+        override val description = """
+            把文本内容写入沙箱内的文件（**覆盖**整个文件，自动创建父目录）。只返回写了多少字节。
+            只改文件里的一小段时不要用这个，用 edit_file。
+            新写一个长文件（超过 200 行）时先写骨架，再用 append_file 分段追加——
+            一次性写太长容易超出单次输出上限，导致参数被截断而整次调用失败。
+        """.trimIndent()
+        override val safety = ToolSafety.WRITE
+        override val parameters: JsonObject = Schema.obj(
+            mapOf(
+                "path" to Schema.str("目标文件路径"),
+                "content" to Schema.str("完整的文件内容"),
+            ),
+            required = listOf("path", "content"),
+        )
+
+        private val SCRIPT = """
+            import sys, io, os, base64
+            path = sys.argv[2]
+            data = base64.b64decode(open(sys.argv[1], 'rb').read()).decode('utf-8')
+            d = os.path.dirname(path)
+            if d and not os.path.isdir(d):
+                os.makedirs(d, exist_ok=True)
+            with io.open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(data)
+            print("已写入 %s（%d 字节，%d 行）" % (path, len(data.encode('utf-8')), data.count("\n") + 1))
+        """.trimIndent()
+
+        override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
+            val path = args.strOf("path") ?: return ToolResult.fail("缺少 path 参数")
+            val content = args.rawStrOf("content") ?: return ToolResult.fail("缺少 content 参数")
+            val cmd = pyWithPayload(SCRIPT, content, path)
+            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+        }
+
+        override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
+    }
+
+    // ---------------- append_file ----------------
+
+    object AppendFile : AgentTool {
+        override val name = "append_file"
+        override val description = """
+            在文件末尾追加内容（文件不存在就创建）。用于分段写长文件：
+            先 write_file 写骨架，再多次 append_file 补后面的段落。
+            追加不会插入换行——需要空行就在 content 里自己带上。
+        """.trimIndent()
+        override val safety = ToolSafety.WRITE
+        override val parameters: JsonObject = Schema.obj(
+            mapOf(
+                "path" to Schema.str("目标文件路径"),
+                "content" to Schema.str("要追加的内容"),
+            ),
+            required = listOf("path", "content"),
+        )
+
+        private val SCRIPT = """
+            import sys, io, os, base64
+            path = sys.argv[2]
+            data = base64.b64decode(open(sys.argv[1], 'rb').read()).decode('utf-8')
+            d = os.path.dirname(path)
+            if d and not os.path.isdir(d):
+                os.makedirs(d, exist_ok=True)
+            with io.open(path, 'a', encoding='utf-8', newline='') as f:
+                f.write(data)
+            size = os.path.getsize(path)
+            print("已追加到 %s（本次 %d 字节，现在共 %d 字节）" % (path, len(data.encode('utf-8')), size))
+        """.trimIndent()
+
+        override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
+            val path = args.strOf("path") ?: return ToolResult.fail("缺少 path 参数")
+            val content = args.rawStrOf("content") ?: return ToolResult.fail("缺少 content 参数")
+            val cmd = pyWithPayload(SCRIPT, content, path)
+            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+        }
+
+        override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
+    }
+
+    // ---------------- edit_file ----------------
+
+    object EditFile : AgentTool {
+        override val name = "edit_file"
+        override val description = """
+            对文件做一次精确字符串替换——修改已有代码的标准做法，比 write_file 安全得多。
+            oldText 必须与文件里的原文**逐字符一致**（含缩进、空行、注释）。
+            默认要求 oldText 只出现一次；出现多次会报错并告诉你有几处，
+            此时补更多上下文让它唯一，或传 replaceAll=true。
+            要一次改好几处，用 multi_edit，别连着调多次这个。
+        """.trimIndent()
+        override val safety = ToolSafety.WRITE
+        override val parameters: JsonObject = Schema.obj(
+            mapOf(
+                "path" to Schema.str("要改的文件路径"),
+                "oldText" to Schema.str("要被替换的原文，必须与文件内容逐字符一致"),
+                "newText" to Schema.str("替换成什么。传空串表示删掉这段"),
+                "replaceAll" to Schema.bool("是否替换所有匹配处，默认 false（要求唯一）"),
+            ),
+            required = listOf("path", "oldText", "newText"),
+        )
+
+        private val SCRIPT = """
+            import sys, io, json, base64
+            req = json.loads(base64.b64decode(open(sys.argv[1], 'rb').read()).decode('utf-8'))
+            path, old, new, allflag = req['path'], req['old'], req['new'], req['all']
+            try:
+                with io.open(path, 'r', encoding='utf-8') as f:
+                    src = f.read()
+            except FileNotFoundError:
+                print("ERROR: 文件不存在: " + path); sys.exit(1)
+            except Exception as e:
+                print("ERROR: 读取失败: " + str(e)); sys.exit(1)
+            if old == "":
+                print("ERROR: oldText 不能为空"); sys.exit(1)
+            if old == new:
+                print("ERROR: oldText 与 newText 相同，这次调用什么也不会改。请检查参数"); sys.exit(1)
+            n = src.count(old)
+            if n == 0:
+                print("ERROR: 在 " + path + " 中找不到 oldText。"
+                      "常见原因：缩进不一致、空行没对上、文件已被前面的调用改过。"
+                      "先 read_file 确认原文再重试"); sys.exit(2)
+            if n > 1 and not allflag:
+                print("ERROR: oldText 在文件中出现 %d 次，不唯一。"
+                      "请多带几行上下文让它唯一，或设 replaceAll=true" % n); sys.exit(3)
+            out = src.replace(old, new) if allflag else src.replace(old, new, 1)
+            with io.open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(out)
+            print("已更新 %s（%d 处替换，%d 字节）" % (path, n if allflag else 1, len(out.encode('utf-8'))))
+        """.trimIndent()
+
+        override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
+            val path = args.strOf("path") ?: return ToolResult.fail("缺少 path 参数")
+            // 新旧两种参数名都认：提示词与老会话里写的是 oldText，外部工具的惯例是 old_string
+            val old = args.rawStrOf("oldText") ?: args.rawStrOf("old_string")
+                ?: return ToolResult.fail("缺少 oldText 参数：要在文件里定位的原文")
+            val new = args.rawStrOf("newText") ?: args.rawStrOf("new_string")
+                ?: return ToolResult.fail("缺少 newText 参数：替换成什么（删除就传空串）")
+            val replaceAll = args.boolOf("replaceAll") || args.boolOf("replace_all")
+            val payload = buildString {
+                append("{")
+                append("\"path\":").append(kotlinx.serialization.json.JsonPrimitive(path).toString()).append(',')
+                append("\"old\":").append(kotlinx.serialization.json.JsonPrimitive(old).toString()).append(',')
+                append("\"new\":").append(kotlinx.serialization.json.JsonPrimitive(new).toString()).append(',')
+                append("\"all\":").append(if (replaceAll) "true" else "false")
+                append("}")
+            }
+            val cmd = pyWithPayload(SCRIPT, payload)
+            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+        }
+
+        override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
+    }
+
+    // ---------------- multi_edit ----------------
+
+    object MultiEdit : AgentTool {
+        override val name = "multi_edit"
+        override val description = """
+            对同一个文件做多处精确替换，**按顺序**逐条应用（后面的替换能看到前面的改动）。
+            比连着调多次 edit_file 省事也安全：任何一条失败都会明确告诉你是第几条、为什么。
+            edits 是数组，每项含 oldText / newText（可选 replaceAll）。
+        """.trimIndent()
+        override val safety = ToolSafety.WRITE
+        override val parameters: JsonObject = Schema.obj(
+            mapOf(
+                "path" to Schema.str("要改的文件路径"),
+                "edits" to Schema.objArr(
+                    "替换列表，按顺序应用",
+                    mapOf(
+                        "oldText" to Schema.str("要被替换的原文，逐字符一致"),
+                        "newText" to Schema.str("替换成什么"),
+                        "replaceAll" to Schema.bool("是否替换所有匹配处，默认 false"),
+                    ),
+                    required = listOf("oldText", "newText"),
+                ),
+            ),
+            required = listOf("path", "edits"),
+        )
+
+        private val SCRIPT = """
+            import sys, io, json, base64
+            req = json.loads(base64.b64decode(open(sys.argv[1], 'rb').read()).decode('utf-8'))
+            path, edits = req['path'], req['edits']
+            try:
+                with io.open(path, 'r', encoding='utf-8') as f:
+                    src = f.read()
+            except FileNotFoundError:
+                print("ERROR: 文件不存在: " + path); sys.exit(1)
+            if not edits:
+                print("ERROR: edits 为空，没有要改的内容"); sys.exit(1)
+            done = 0
+            for idx, e in enumerate(edits, start=1):
+                old, new = e.get('oldText', ''), e.get('newText', '')
+                allflag = bool(e.get('replaceAll', False))
+                if old == "":
+                    print("ERROR: 第 %d 条 oldText 为空（前 %d 条已生效，文件已改动）" % (idx, done)); sys.exit(1)
+                n = src.count(old)
+                if n == 0:
+                    print("ERROR: 第 %d 条在文件中找不到 oldText（前 %d 条已生效）。"
+                          "先 read_file 确认原文" % (idx, done)); sys.exit(2)
+                if n > 1 and not allflag:
+                    print("ERROR: 第 %d 条 oldText 出现 %d 次，不唯一" % (idx, n)); sys.exit(3)
+                src = src.replace(old, new) if allflag else src.replace(old, new, 1)
+                done += 1
+            with io.open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(src)
+            print("已更新 %s（%d 处替换，%d 字节）" % (path, done, len(src.encode('utf-8'))))
+        """.trimIndent()
+
+        override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
+            val path = args.strOf("path") ?: return ToolResult.fail("缺少 path 参数")
+            val edits = args.objectListOf("edits")
+            if (edits.isEmpty()) return ToolResult.fail("edits 为空：需要传入要做的替换列表")
+            val payload = buildString {
+                append("{\"path\":").append(kotlinx.serialization.json.JsonPrimitive(path).toString())
+                append(",\"edits\":[")
+                edits.forEachIndexed { i, e ->
+                    if (i > 0) append(',')
+                    val old = e.rawStrOf("oldText") ?: e.rawStrOf("old_string").orEmpty()
+                    val new = e.rawStrOf("newText") ?: e.rawStrOf("new_string").orEmpty()
+                    val all = e.boolOf("replaceAll") || e.boolOf("replace_all")
+                    append("{\"oldText\":").append(kotlinx.serialization.json.JsonPrimitive(old).toString())
+                    append(",\"newText\":").append(kotlinx.serialization.json.JsonPrimitive(new).toString())
+                    append(",\"replaceAll\":").append(if (all) "true" else "false").append('}')
+                }
+                append("]}")
+            }
+            val cmd = pyWithPayload(SCRIPT, payload)
+            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+        }
+
+        override fun summarize(args: JsonObject) =
+            args.strOf("path").orEmpty() + " · " + args.objectListOf("edits").size + " 处"
+    }
+
+    /** 未使用，但保留给将来读二进制 / 图片的工具有一个统一入口 */
+    internal fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    @Suppress("unused")
+    private fun JsonPrimitive.text(): String = contentOrNull.orEmpty()
+}

@@ -10,6 +10,61 @@
 
 ---
 
+## 1.7.0（v1.6.2 之后：本地 agent 框架整体重写）
+
+> 上一个正式 release 是 **v1.6.2 / 41**，这一版是 **1.7.0 / 42**。
+> 行为变化面较大（工具集与停止条件都换了），按次版本号走。
+
+### 起因
+
+用户反馈本地 agent「框架还不够好」，要求参考另一个轻量 agent 软件
+[DSH-Watch](https://github.com/dsdzm/DSH-Watch) 重做。对照之后，旧实现在五处明显偏弱：
+
+| 位置 | 旧做法 | 后果 |
+|---|---|---|
+| 停止条件 | `maxIterations`（默认 40）硬数步数 | 与任务复杂度无关：长重构被误杀，原地打转空烧四十轮 |
+| 参数解析 | 解析失败静默换成空对象 | 工具报「缺少 path」，真正原因（参数被截断 / 裸换行）被盖住 |
+| 工具集 | 7 个，全部 `sh -c` | 长文件只能整篇读进上下文；改动多处要连调多次 edit |
+| 工具失败 | 只有「开始 / 结束」两个事件 | 跑挂的命令在界面上显示成「已完成」 |
+| 跨轮记忆 | 只记一行 `工具: 参数` | 模型换个轮次就忘了上轮读到了什么，重复执行同一命令 |
+
+### 改法
+
+新增 `app/src/full/.../data/agent/` 包，按 DSH 的骨架重写，代码移植自该项目
+（GPL-3.0，见 `NOTICE`）：
+
+1. **工具抽象**：`AgentTool`（name / description / safety / enabled / parameters / execute / summarize）
+   + `Schema` DSL + `JsonObject` 宽容取值（`strOf` / `rawStrOf` / `stringListOf` / `objectListOf`）。
+   参数 schema 走构造器而不是手写字符串，编译期就能发现错。
+2. **参数宽容解析**（`ToolArgs`）：三种结果——`Ok` / `Truncated` / `Broken`。
+   裸控制字符按引号上下文转义；被截断的参数补齐括号后**识别为截断**，回给模型
+   「改用 append_file 分段写」而不是笼统报参数错误。
+3. **无进展检测**（`ProgressTracker`）：以「工具名 + 参数 + 产物路径」为进展指纹，
+   连续 3 步无新指纹、或连续 2 步全失败即停。步数退化成硬上限（默认 60，只防跑飞）。
+4. **工具集 7 → 11**：新增 `append_file`（分段写）、`multi_edit`（一次改多处）、
+   `tree`（目录树）、`todo_write`（多步清单，进系统提示）、`read_file` 支持
+   `offset` + `maxChars` 分段读；`grep` 支持 `glob` 与上下文行。
+5. **工具结果截断从头-only 改成头+尾**：报错与结论都在末尾，只留头部等于把它们砍掉；
+   超限时明确告诉模型怎么精确取。
+6. **工具事件补 `failed` 位**：界面把失败的工具卡标成失败，而不是绿勾。
+7. **内容传参改 base64 分块走临时文件**：Linux 单参数上限 128KB，
+   大文件直接当参数传会 `Argument list too long`。
+8. **系统提示同步**：`SANDBOX_BRIEF` 重写成「先看结构再看内容、长文件分段读、
+   长内容分段写、多步先列清单」。
+
+### 许可
+
+DSH-Watch 是 GPL-3.0，本项目原为 MIT。逐字移植其源码后，**整体转为 GPL-3.0**
+（`LICENSE` 换全文，`NOTICE` 记录来源与修改说明，README 更新）。
+1.6.x 及更早版本仍是 MIT。
+
+### 测试
+
+397 个单测全绿（新增 `ProgressTrackerTest` / `ToolArgsTest` / `CloudToolsTest`）。
+full / base 两个变体编译通过，`verify.sh --full` 全绿。
+
+---
+
 ## 1.6.2（v1.6.1 之后：键盘遮挡 / tab 顶部空白 / 折叠组性能与动画 / 选中复制 / 思考卡底色）
 
 > **版本号口径**：上一个正式 release 是 **v1.6.1（versionCode 40，tag 在 `8fe3800`）**，

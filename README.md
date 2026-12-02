@@ -344,12 +344,24 @@ app/src/full、app/src/base 是档位差异源集：本机 agent（Koog）、第
 5. 未实现云文档（spaces / tdocs）、插件市场、自动化等周边模块——它们与「会话 + 沙箱」主线无关。
    命令行窗口同理：它是一条 `sh -c` 通道（`stdin: false`），**不支持交互式命令**
    （`vim`、`top`、需要输入密码的 `sudo` 之类），跑这类命令会直接挂到超时。
-6. **自定义推理引擎的边界**：推理在本机（Koog + 自研 SSE 层），工具调用仍打到本会话的
-   云沙箱。工具是 `run_shell` / `read_file` / `write_file` / `edit_file` / `list_dir` /
-   `grep` / `find` 七个，全部走 `sh -c`。不接管云端提问卡片（AskUser）——云端那个
-   交互只属于云端 agent。图片在开启「读图」且端点支持多模态时随消息直发，否则写进
-   沙箱 `uploads/` 把路径交给模型。每个模型的实际能力取决于你填的端点：
-   不支持 function calling 的模型用不了工具。
+6. **自定义推理引擎的边界**：推理与工具循环都在本机（自研 SSE 层 + 自研 agent 循环），
+   工具调用仍打到本会话的云沙箱。工具共 11 个，全部走 `sh -c` 或沙箱里的 `python3`：
+
+   | 类别 | 工具 |
+   |---|---|
+   | 命令 | `run_shell` |
+   | 读 | `read_file`（可按行分段）· `list_dir` · `tree` · `grep` · `find` |
+   | 写 | `write_file` · `append_file`（分段写长文件）· `edit_file`（精确替换）· `multi_edit`（一次改多处） |
+   | 计划 | `todo_write`（多步任务清单，会进系统提示） |
+
+   框架层的能力：工具参数**宽容解析**（模型把真换行塞进 JSON、或输出被截断时会识别出来
+   并给出可执行的替代做法，而不是笼统报「缺少参数」）；停止条件按**有没有新进展**判定，
+   不再靠固定步数（长任务不会被误杀，原地打转会被提前停下）；
+   工具失败在界面上标成失败而不是「已完成」。
+
+   不接管云端提问卡片（AskUser）——云端那个交互只属于云端 agent。图片在开启「读图」
+   且端点支持多模态时随消息直发，否则写进沙箱 `uploads/` 把路径交给模型。
+   每个模型的实际能力取决于你填的端点：不支持 function calling 的模型用不了工具。
 
 ## 合规
 
@@ -357,4 +369,8 @@ app/src/full、app/src/base 是档位差异源集：本机 agent（Koog）、第
 - 不内置任何账号、密钥或代理服务；不收集、不上报用户数据。
 - 登录凭据仅保存在应用私有目录（SharedPreferences），退出登录即清除。
 
-MIT License.
+## 许可
+
+GPL-3.0。本项目的本地 Agent 框架移植自同为 GPL-3.0 的
+[DSH-Watch](https://github.com/dsdzm/DSH-Watch)，按该许可证要求保留原始版权声明，
+详见 [NOTICE](NOTICE)。1.6.x 及更早版本以 MIT 分发。

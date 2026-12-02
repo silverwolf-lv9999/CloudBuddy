@@ -1,12 +1,21 @@
 package cn.cloudbuddy.app.data
 
-import ai.koog.agents.core.tools.ToolRegistry
+import cn.cloudbuddy.app.data.agent.AgentTool
+import cn.cloudbuddy.app.data.agent.CloudTools
+import cn.cloudbuddy.app.data.agent.ProgressTracker
+import cn.cloudbuddy.app.data.agent.ToolArgs
+import cn.cloudbuddy.app.data.agent.ToolCallRecord
+import cn.cloudbuddy.app.data.agent.ToolContext
+import cn.cloudbuddy.app.data.agent.ToolRegistry
+import cn.cloudbuddy.app.data.agent.ToolResult
+import cn.cloudbuddy.app.data.agent.ToolSafety
+import cn.cloudbuddy.app.data.agent.ToolStatus
+import ai.koog.agents.core.tools.ToolRegistry as KoogRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonObject
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -14,11 +23,15 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * **会话隔离是这个类的核心职责**：沙箱是按会话分配的，所以 endpoint/token、
  * 工具集、对话历史都必须绑定 conversationId。切会话时拿到的必须是另一份实例，
- * 否则命令会跑到别的沙箱里去（对应项目里"坑 17"的同类问题）。
+ * 否则命令会跑到别的沙箱里去。
  *
- * 对话引擎是自研的 [OpenAiStreamClient]（2026-11 起，不再借道 Koog 的 agent 框架）：
- * Koog 不解析 `reasoning_content`、思考参数塞不进请求体，还把最终文本之外的一切
- * 都关在框架里。自研循环把思考、工具调用、最终回答全部拿到手，逐段回调给上层。
+ * 对话引擎是自研的 [OpenAiStreamClient]（不借道 Koog）：Koog 不解析
+ * `reasoning_content`、思考参数塞不进请求体，还把最终文本之外的一切关在框架里。
+ * 自研循环把思考、工具调用、最终回答全部拿到手，逐段回调给上层。
+ *
+ * 工具框架（[AgentTool] / [ToolRegistry] / [ProgressTracker] / [ToolArgs]）
+ * 移植自 DSH-Watch（GPL-3.0，见 NOTICE）：工具自描述、参数宽容解析、
+ * 无进展检测替代固定步数上限。
  */
 class SessionAgent(
     val conversationId: String,
@@ -44,6 +57,8 @@ class SessionAgent(
     private val skills: LocalSkillStore? = null,
     /** 本机直连的 MCP 服务器；连接在第一次发消息时建立。 */
     private val mcpServers: () -> List<McpServer> = { emptyList() },
+    /** 多步任务清单；为空时 todo_write 不可用。 */
+    private val todos: TodoBoard? = null,
 ) : AgentSession {
 
     /** 本轮执行过的工具摘要，供 [onToolEvent] 之外的持久化使用。 */
@@ -64,19 +79,29 @@ class SessionAgent(
     /** 本轮启用的技能；每次 send 时重算，用户刚导入的技能下一轮就能用。 */
     private var activeSkills: List<LocalSkill> = emptyList()
 
-    private val tools = SandboxTools(exec, endpoint, token, tokenRefresher, { ev ->
-        if (ev.running) {
-            sandboxTouched = true
-            toolNotes.add(ev.tool + ": " + ev.detail.take(80))
-        }
-        onToolEvent(ev)
-    }, onExecuted)
+    /**
+     * 工具执行上下文。一条会话一个沙箱，所以这里只有一份，不需要按会话切目录。
+     *
+     * 工具开始 / 结束时把「动过沙箱」记下来：这一位决定失败能否自动重试。
+     */
+    private val ctx = ToolContext(
+        conversationId = conversationId,
+        exec = exec,
+        endpoint = endpoint,
+        initialToken = token,
+        tokenRefresher = tokenRefresher,
+        onExecuted = onExecuted,
+        todos = todos,
+    )
+
+    /** 内置工具表（云端沙箱版：shell / 文件 / 任务清单）。 */
+    private val builtin = ToolRegistry()
 
     /**
      * 跑一轮对话：流式请求 → 有工具调用就执行 → 带着结果再问 → 直到出最终回答。
      *
-     * 与旧 Koog 版的语义对齐：重试、中断留痕、失败落盘都在 [send]；
-     * 这里只负责单次（可能多步的）执行。
+     * 停止条件由 [ProgressTracker] 判「还在不在往前走」，不再只看步数：
+     * 步数和任务复杂度无关，而原地打转的模型用多少步都是在烧 token。
      */
     override suspend fun send(userText: String, imageUrls: List<String>, displayText: String): AgentReply {
         if (!config.usable) {
@@ -91,9 +116,8 @@ class SessionAgent(
         // **先把这一问落盘**，再开始跑。
         //
         // 以前是整轮成功结束时才把「提问 + 回答」一起写进历史，后果是：跑长任务
-        // （看一个仓库、装个依赖动辄几十秒）时用户退出去再进来，任务还没跑完，
+        // （看仓库、装依赖动辄几十秒）时用户退出去再进来，任务还没跑完，
         // 磁盘上什么都没有 —— 会话看起来是空的，用户会以为消息被吞了。
-        // 提问是用户已经说过的话，任何中断都不该让它消失。
         remember(AgentTurn(fromUser = true, text = userText, display = displayText))
 
         var attempt = 0
@@ -118,9 +142,8 @@ class SessionAgent(
         }
         val msg = lastError?.message ?: lastError?.let { it::class.simpleName } ?: "未知错误"
         val text = "调用自定义模型失败：$msg"
-        // 失败同样要落盘：用户重进时至少能看到「这条发过、当时失败了」，
-        // 而不是整轮蒸发。标成 error 之后，下一轮回放会跳过它（模型不该把
-        // 报错当成自己说过的话），只作为界面上的记录存在。
+        // 失败同样要落盘：用户重进时至少能看到「这条发过、当时失败了」。
+        // 标成 error 之后，下一轮回放会跳过它（模型不该把报错当成自己说过的话）。
         remember(AgentTurn(fromUser = false, text = text, error = true))
         return AgentReply(text)
     }
@@ -129,19 +152,20 @@ class SessionAgent(
     private suspend fun runOnce(userText: String, imageUrls: List<String> = emptyList()): AgentReply {
         val client = llm.getOrCreate { OpenAiStreamClient() }
 
-        // 工具表 = 沙箱工具 + 技能读取 + MCP 远端工具，全部适配成自研 ChatTool。
+        // 工具表 = 内置沙箱工具 + 技能读取 + MCP 远端工具。
         // MCP 是外部依赖，连不上只是少一批工具，不能让整轮对话失败（见 [ensureMcp]）。
         // 模型设置了「不能工具调用」时整表不下发：不支持 function calling 的
         // 端点收到 tools 会直接 400，纯聊天模型也不该被引诱去编工具名。
-        val registry = tools.registry() +
-            (if (activeSkills.isEmpty() || skills == null) ToolRegistry.EMPTY else LocalSkillTools(skills).registry()) +
-            ensureMcp()
-        val chatTools = if (config.enableTools) {
-            registry.tools.map { it.asChatTool() }
-        } else {
-            emptyList()
+        val tools = buildTools()
+        val toolSpecs = if (config.enableTools) tools.map { ToolRegistry.specOf(it) } else emptyList()
+        // 同时按原名与归一化名注册：模型可能把 MCP 工具写成 `server.tool`，
+        // 而执行时要能按原样找到它。
+        val toolMap = buildMap {
+            tools.forEach { t ->
+                put(t.name, t)
+                put(ToolRegistry.normalizeName(t.name), t)
+            }
         }
-        val toolMap = chatTools.associateBy { it.name }
 
         // 消息表：系统提示 + 历史（回放窗口）+ 本轮输入。
         val messages = ArrayList<ChatMsg>()
@@ -170,32 +194,60 @@ class SessionAgent(
         // 需要长期引用的图片证据走沙箱文件，模型可以按路径再读。
         messages.add(ChatMsg.User(input, imageUrls))
 
-        val maxIterations = config.maxIterations.coerceIn(1, 200)
-        var iterations = 0
+        // 硬顶只防病态情况（模型无休止地要工具），真正的停止判据是「没有新进展」。
+        val hardCeiling = config.maxIterations.coerceIn(1, 200)
+        val tracker = ProgressTracker()
+        var step = 0
         var answer = ""
+        var stalled: String? = null
+        var hitCeiling = false
+
         while (true) {
             val result = client.stream(
-                config, messages, chatTools,
+                config, messages, toolSpecs,
                 onReasoningDelta = { seg -> runCatching { onDelta(ChatRole.THOUGHT, seg) } },
                 onContentDelta = { seg -> runCatching { onDelta(ChatRole.ASSISTANT, seg) } },
             )
-            // 这段思考想完了：定稿上层正在流式显示的思考消息（旧 onThought 契约）。
+            // 这段思考想完了：定稿上层正在流式显示的思考消息。
             if (result.reasoning.isNotBlank()) runCatching { onThought(result.reasoning) }
 
             if (result.toolCalls.isEmpty()) {
                 answer = result.content
                 break
             }
+            step++
 
             // 协议要求：带工具调用的 assistant 消息要和工具结果一起回传。
             messages.add(ChatMsg.Assistant(result.content, result.toolCalls))
-            for (call in result.toolCalls) {
-                val out = executeTool(toolMap, call)
-                messages.add(ChatMsg.ToolResult(call.id, out))
+            val records = executeTools(result.toolCalls, toolMap)
+            for ((i, call) in result.toolCalls.withIndex()) {
+                messages.add(ChatMsg.ToolResult(call.id, records[i].result))
             }
-            if (++iterations >= maxIterations) {
-                answer = result.content + "\n（已达最大工具调用次数 $maxIterations，停止执行）"
+
+            val verdict = tracker.record(records)
+            if (verdict is ProgressTracker.Verdict.Stalled) {
+                stalled = verdict.reason
+                answer = result.content.ifBlank { answer }
                 break
+            }
+            if (step >= hardCeiling) {
+                hitCeiling = true
+                answer = result.content
+                break
+            }
+        }
+
+        if (stalled != null) {
+            answer = buildString {
+                if (answer.isNotBlank()) append(answer).append("\n\n")
+                append("（已停下：").append(stalled)
+                append("可以补充信息、换个说法，或直接告诉我下一步做什么。）")
+            }
+        } else if (hitCeiling) {
+            answer = buildString {
+                if (answer.isNotBlank()) append(answer).append("\n\n")
+                append("（已连续执行 ").append(hardCeiling)
+                append(" 步仍未结束，已停下。任务可能过于复杂，建议拆成几步来做。）")
             }
         }
 
@@ -211,22 +263,201 @@ class SessionAgent(
         return AgentReply(answer, toolNotes.distinct())
     }
 
-    /** 执行一次工具调用。任何失败都变成一段错误文本回给模型，让它自己调整。 */
-    private suspend fun executeTool(toolMap: Map<String, ChatTool>, call: ChatToolCall): String {
-        val tool = toolMap[call.name]
-            ?: return "[error] 未注册的工具 ${call.name}。可用工具：${toolMap.keys.joinToString("、")}"
-        val args = runCatching {
-            Json.parseToJsonElement(call.arguments.ifBlank { "{}" }).jsonObject
-        }.getOrElse {
-            return "[error] 参数不是合法 JSON 对象：${call.arguments.take(200)}"
+    /**
+     * 执行一批工具调用。
+     *
+     * 逐个串行执行，理由和协议无关：同一轮里的调用几乎总是有前后依赖
+     * （先 grep 再 read 命中的文件），并行反而让结果更难解释；
+     * 而沙箱命令本身已经是并行度很低的重活，并行调用省不下多少时间。
+     *
+     * 任何失败都变成一段**可操作**的文本回给模型，不往上抛异常：
+     * 工具调用出错是 agent 的常态，抛出去会让整轮对话白跑。
+     */
+    private suspend fun executeTools(
+        calls: List<ChatToolCall>,
+        toolMap: Map<String, AgentTool>,
+    ): List<ToolCallRecord> {
+        val out = ArrayList<ToolCallRecord>(calls.size)
+        for (call in calls) {
+            val displayName = ToolRegistry.normalizeName(call.name)
+            val tool = toolMap[displayName] ?: toolMap[call.name]
+            if (tool == null) {
+                reportToolCall(displayName, "没有这个工具", failed = true)
+                out.add(
+                    ToolCallRecord(
+                        id = call.id,
+                        name = displayName,
+                        arguments = call.arguments,
+                        status = ToolStatus.FAILED,
+                        summary = call.name,
+                        result = "没有名为「${call.name}」的工具。可用工具：" +
+                            toolMap.keys.distinct().joinToString("、") { it },
+                    )
+                )
+                continue
+            }
+
+            // 参数解析：模型给的 JSON 可能带裸换行、也可能被输出上限截断。
+            // 这两种必须给出**可操作**的说明，而不是回退成空对象后报「缺少 path 参数」——
+            // 那会把真正的原因彻底盖住。
+            val parsed = ToolArgs.parse(call.arguments)
+            if (parsed !is ToolArgs.Result.Ok) {
+                reportToolCall(tool.name, "参数无法解析", failed = true)
+                out.add(
+                    ToolCallRecord(
+                        id = call.id,
+                        name = tool.name,
+                        arguments = call.arguments,
+                        status = ToolStatus.FAILED,
+                        summary = call.arguments.replace('\n', ' ').take(80),
+                        result = ToolArgs.explain(parsed),
+                    )
+                )
+                continue
+            }
+
+            val args: JsonObject = parsed.args
+            val summary = runCatching { tool.summarize(args) }.getOrDefault("")
+            // 走到这里就要真的碰沙箱了：这一位置 true 之后，本轮失败不再自动重试
+            // （重跑会把写文件、删文件这类副作用做第二次）。
+            sandboxTouched = true
+            onToolEvent(SandboxToolEvent(tool.name, summary.ifBlank { tool.name }, true))
+            val startedAt = System.currentTimeMillis()
+            val result = runCatching { tool.execute(args, ctx) }
+                .getOrElse { t ->
+                    if (t is CancellationException) throw t
+                    ToolResult.fail("执行异常：${t.javaClass.simpleName}: ${t.message}")
+                }
+            onToolEvent(
+                SandboxToolEvent(tool.name, summary.ifBlank { tool.name }, false, failed = !result.ok)
+            )
+            val record = ToolCallRecord(
+                id = call.id,
+                name = tool.name,
+                arguments = call.arguments,
+                status = if (result.ok) ToolStatus.SUCCESS else ToolStatus.FAILED,
+                summary = summary,
+                result = result.content,
+                artifact = if (result.ok) result.artifact else "",
+                elapsedMs = System.currentTimeMillis() - startedAt,
+            )
+            out.add(record)
+            // 工具输出进「上轮调用」摘要：下一轮的模型能看出自己上次读到了什么，
+            // 不必为了同一个信息重跑一遍命令。
+            if (result.ok) {
+                toolNotes.add(tool.name + ": " + summary.take(60) + " → " + oneLine(result.content).take(120))
+            }
         }
-        return try {
-            tool.execute(args)
+        return out
+    }
+
+    /**
+     * 补一对「开始 / 结束」事件。
+     *
+     * 用于**根本没跑起来**的调用（工具名不存在、参数解析不出来）。
+     * 不发的话界面上什么也不会出现，用户只看到模型在自言自语；
+     * 而这些恰恰是最需要被看见的失败——模型正在编一个不存在的工具名。
+     */
+    private fun reportToolCall(name: String, detail: String, failed: Boolean) {
+        runCatching { onToolEvent(SandboxToolEvent(name, detail, true)) }
+        runCatching { onToolEvent(SandboxToolEvent(name, detail, false, failed = failed)) }
+    }
+
+    /** 把多行输出压成一行，用在摘要里 */
+    private fun oneLine(s: String): String = s.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+
+    /**
+     * 组装本轮的工具表。
+     *
+     * 技能与 MCP 的工具来源各不相同（Koog 描述符 / 远端 schema），
+     * 统一包成 [AgentTool] 之后引擎侧只剩一种处理路径。
+     */
+    private suspend fun buildTools(): List<AgentTool> {
+        val out = ArrayList<AgentTool>(16)
+        out += builtin.tools
+        if (activeSkills.isNotEmpty() && skills != null) {
+            out += LocalSkillTools(skills).registry().tools.map { it.asAgentTool() }
+        }
+        out += ensureMcpTools().tools.map { it.asAgentTool() }
+        return out
+    }
+
+    /**
+     * 建立（或复用）MCP 连接并返回它的工具表。
+     *
+     * 三条原则：
+     * 1. **失败不抛出**——MCP 服务器是别人的服务，挂了不该让整轮对话发不出去；
+     * 2. **按配置签名缓存**——每次发消息都重连会把 SSE 长连接反复建断，既慢又费电；
+     * 3. **配置变了就重连**——用户改了 url 或勾掉一条，下一轮必须按新的来。
+     */
+    private suspend fun ensureMcpTools(): KoogRegistry {
+        val wanted = mcpServers().filter { it.enabled && it.local }
+        val signature = wanted.joinToString("|") { it.id + it.raw }
+        if (signature.isEmpty()) {
+            if (mcpSession != null) {
+                mcp.close()
+                mcpSession = null
+                mcpSignature = ""
+            }
+            return KoogRegistry.EMPTY
+        }
+        if (mcpSession != null && signature == mcpSignature) return mcpSession!!.registry
+
+        mcp.close()
+        val session = try {
+            withContext(Dispatchers.IO) { mcp.connect(wanted) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            "[error] ${e.message ?: e::class.simpleName}"
+            // 连都连不上（例如 DNS 挂了）：当作一条问题记下来，工具表为空。
+            LocalMcp.Session(KoogRegistry.EMPTY, emptyList(), listOf("MCP 连接失败：" + (e.message ?: "未知错误")))
         }
+        mcpSession = session
+        mcpSignature = signature
+        // 问题写进本轮的工具摘要：用户能在折叠条里看到「为什么这个工具没出现」，
+        // 而不用去翻 logcat。
+        session.problems.forEach { toolNotes.add("mcp: " + it) }
+        return session.registry
+    }
+
+    /**
+     * 系统提示 = 角色与沙箱规则 + 提示词片段 + 可用技能清单 + 任务清单。
+     *
+     * 技能只放「名字 + 一句话」，正文等模型调 `use_skill` 再读（渐进披露）：
+     * 一条技能动辄上万字，十来条全塞进来，每轮都白付这份 token。
+     * 任务清单相反，很短且必须每轮都看见，所以整份放进来。
+     */
+    private fun systemPrompt(): String {
+        val base = config.effectiveSystemPrompt
+        val skillBrief = SkillPrompt.brief(activeSkills)
+        val todo = todos?.render(conversationId).orEmpty()
+        return buildString {
+            append(base)
+            if (skillBrief.isNotBlank()) append("\n\n").append(skillBrief)
+            if (todo.isNotBlank()) append("\n\n").append(todo)
+        }
+    }
+
+    /**
+     * 判断异常值不值得重试。
+     *
+     * 鉴权失败、模型不存在、参数非法这类重试多少次都一样，只会浪费用户的钱和时间；
+     * 网络抖动、超时、5xx 才是重试能救的。
+     */
+    private fun isRetryable(e: Exception): Boolean {
+        val msg = (e.message ?: "").lowercase()
+        if (msg.contains("401") || msg.contains("403") || msg.contains("unauthorized") ||
+            msg.contains("invalid api key") || msg.contains("invalid_api_key") ||
+            msg.contains("404") || msg.contains("model not found") ||
+            msg.contains("400") || msg.contains("invalid_request")
+        ) {
+            return false
+        }
+        return msg.contains("timeout") || msg.contains("timed out") ||
+            msg.contains("connection") || msg.contains("socket") ||
+            msg.contains("unreachable") || msg.contains("502") ||
+            msg.contains("503") || msg.contains("504") || msg.contains("429") ||
+            e is java.io.IOException
     }
 
     /**
@@ -251,78 +482,6 @@ class SessionAgent(
         var window = if (turns.size <= keep) turns else turns.takeLast(keep)
         while (window.size > 1 && !window.first().fromUser) window = window.drop(1)
         return window
-    }
-
-    /**
-     * 建立（或复用）MCP 连接并返回它的工具表。
-     *
-     * 三条原则：
-     * 1. **失败不抛出**——MCP 服务器是别人的服务，挂了不该让整轮对话发不出去；
-     * 2. **按配置签名缓存**——每次发消息都重连会把 SSE 长连接反复建断，既慢又费电；
-     * 3. **配置变了就重连**——用户改了 url 或勾掉一条，下一轮必须按新的来。
-     */
-    private suspend fun ensureMcp(): ToolRegistry {
-        val wanted = mcpServers().filter { it.enabled && it.local }
-        val signature = wanted.joinToString("|") { it.id + it.raw }
-        if (signature.isEmpty()) {
-            if (mcpSession != null) {
-                mcp.close()
-                mcpSession = null
-                mcpSignature = ""
-            }
-            return ToolRegistry.EMPTY
-        }
-        if (mcpSession != null && signature == mcpSignature) return mcpSession!!.registry
-
-        mcp.close()
-        val session = try {
-            withContext(Dispatchers.IO) { mcp.connect(wanted) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // 连都连不上（例如 DNS 挂了）：当作一条问题记下来，工具表为空。
-            LocalMcp.Session(ToolRegistry.EMPTY, emptyList(), listOf("MCP 连接失败：" + (e.message ?: "未知错误")))
-        }
-        mcpSession = session
-        mcpSignature = signature
-        // 问题写进本轮的工具摘要：用户能在折叠条里看到「为什么这个工具没出现」，
-        // 而不用去翻 logcat。
-        session.problems.forEach { toolNotes.add("mcp: " + it) }
-        return session.registry
-    }
-
-    /**
-     * 系统提示 = 角色与沙箱规则 + 提示词片段 + 可用技能清单。
-     *
-     * 技能只放「名字 + 一句话」，正文等模型调 `use_skill` 再读（渐进披露）：
-     * 一条技能动辄上万字，十来条全塞进来，每轮都白付这份 token。
-     */
-    private fun systemPrompt(): String {
-        val base = config.effectiveSystemPrompt
-        val brief = SkillPrompt.brief(activeSkills)
-        return if (brief.isBlank()) base else base + "\n\n" + brief
-    }
-
-    /**
-     * 判断异常值不值得重试。
-     *
-     * 鉴权失败、模型不存在、参数非法这类重试多少次都一样，只会浪费用户的钱和时间；
-     * 网络抖动、超时、5xx 才是重试能救的。
-     */
-    private fun isRetryable(e: Exception): Boolean {
-        val msg = (e.message ?: "").lowercase()
-        if (msg.contains("401") || msg.contains("403") || msg.contains("unauthorized") ||
-            msg.contains("invalid api key") || msg.contains("invalid_api_key") ||
-            msg.contains("404") || msg.contains("model not found") ||
-            msg.contains("400") || msg.contains("invalid_request")
-        ) {
-            return false
-        }
-        return msg.contains("timeout") || msg.contains("timed out") ||
-            msg.contains("connection") || msg.contains("socket") ||
-            msg.contains("unreachable") || msg.contains("502") ||
-            msg.contains("503") || msg.contains("504") || msg.contains("429") ||
-            e is java.io.IOException
     }
 
     /**
@@ -386,7 +545,7 @@ class SessionAgentHub(
         val existing = agents[conversationId]
         // 换会话（endpoint 变了）或改了模型配置，都必须重建：
         // 复用旧实例会让用户改了 key/模型却仍走老配置，且旧 endpoint 指向另一个沙箱。
-        // token 刷新不触发重建：SandboxTools 内部会就地换新 token。
+        // token 刷新不触发重建：工具上下文内部会就地换新 token。
         if (existing != null) {
             if (existing.endpoint == endpoint && existing.config == config) return existing
             agents.remove(conversationId)
@@ -398,6 +557,7 @@ class SessionAgentHub(
             // 传 getter 而不是当时的快照：用户在设置里改了配置，下一条消息就该按新的来。
             skills = settings.localSkills,
             mcpServers = { settings.mcp.localServers() },
+            todos = settings.todos,
         )
         agents[conversationId] = created
         return created

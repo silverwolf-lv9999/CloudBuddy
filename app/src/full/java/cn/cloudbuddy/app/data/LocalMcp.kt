@@ -124,7 +124,7 @@ class LocalMcp {
     private companion object {
         const val HANDSHAKE_TIMEOUT_MS = 25_000L
 
-        /** 与 [SandboxTools.registry] 里的工具名保持一致。 */
+        /** 与 [CloudTools] 里的工具名保持一致。 */
         val SANDBOX_TOOL_NAMES = setOf(
             "run_shell", "read_file", "write_file", "edit_file",
             "list_dir", "grep", "find", "use_skill",

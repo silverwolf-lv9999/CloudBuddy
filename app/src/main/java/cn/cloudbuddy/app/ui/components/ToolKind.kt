@@ -70,8 +70,14 @@ private val RULES: List<Pair<ToolKind, List<String>>> = listOf(
         "gradle", "python", "node ", "git ", "sh -", "curl "
     ),
     ToolKind.EDIT to listOf("修改", "编辑", "替换", "重命名", "移动", "改写", "edit", "replace", "patch", "update", "rename", "move"),
-    ToolKind.WRITE to listOf("写入", "新建", "创建", "保存", "生成", "追加", "write", "create", "save", "mkdir", "touch"),
-    ToolKind.READ to listOf("读取", "查看", "打开", "阅读", "列出", "read", "cat ", "view", "open", "list", "ls "),
+    ToolKind.WRITE to listOf(
+        "写入", "新建", "创建", "保存", "生成", "追加",
+        "write", "create", "save", "mkdir", "touch", "append"
+    ),
+    ToolKind.READ to listOf(
+        "读取", "查看", "打开", "阅读", "列出",
+        "read", "cat ", "view", "open", "list", "ls ", "tree"
+    ),
     ToolKind.THINK to listOf("思考", "推理", "分析", "think", "reason"),
 )
 

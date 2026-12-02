@@ -12,7 +12,13 @@ data class CustomModelConfig(
     val modelId: String,
     /** 采样温度。编码类任务偏低更稳，默认 0.3。 */
     val temperature: Double = 0.3,
-    /** agent 单轮最多迭代多少次（推理 + 工具调用算一轮）。 */
+    /**
+     * 单轮的工具步数**硬上限**（推理 + 一次工具调用算一步）。
+     *
+     * 它只防病态情况，不是主要的停止条件：真正决定什么时候停的是「有没有新进展」
+     * （见 agent 包的 ProgressTracker）。把这里调小会误杀正常的长任务，
+     * 调大也只是让原地打转的模型多烧几轮 token。
+     */
     val maxIterations: Int = 40,
     /** 回放给模型的历史轮数上限（一往一返算一轮）。 */
     val contextTurns: Int = 10,
@@ -84,11 +90,20 @@ data class CustomModelConfig(
 
             工具使用规则：
             1. 需要了解环境或文件时，先调用工具查看，不要凭空猜测。
-            2. 找文件用 find，找内容用 grep，不要用 run_shell 拼 ls/cat 满目录翻。
-            3. 修改已有文件用 edit_file（精确替换）；只有新建文件或整篇重写才用 write_file。
-            4. edit_file 的 oldText 必须与原文逐字符一致（含缩进），默认要求唯一匹配。
-            5. 执行命令后根据退出码与 stderr 判断成败，失败时先诊断再换方法，不要重复同样的失败命令。
-            6. 长任务（编译、装依赖）给 run_shell 传更大的 timeoutSec。
+            2. **先看清结构再动手**：刚接手一个目录时先用 tree 或 list_dir，别一上来就 grep 全仓。
+            3. 找文件用 find，找内容用 grep（可以带 glob 只搜某类文件），
+            不要用 run_shell 拼 ls / cat 满目录翻。
+            4. 读文件用 read_file。长文件它会告诉你「还有多少行没读」，用 offset 接着读；
+            不要用 cat 把整个文件打到上下文里。
+            5. 修改已有文件用 edit_file（精确替换）；只有新建文件或整篇重写才用 write_file。
+            edit_file 的 oldText 必须与原文逐字符一致（含缩进），默认要求唯一匹配；
+            一次要改好几处就用 multi_edit，不要连着调多次 edit_file。
+            6. 写长内容要分段：单次 write_file 建议不超过 200 行。更长的文件先写骨架，
+            再用 append_file 逐段追加——一次写太长会超出单次输出上限，参数被截断，整次调用白费。
+            7. 执行命令后根据退出码与 stderr 判断成败，失败时先诊断再换方法，不要重复同样的失败命令。
+            8. 长任务（编译、装依赖）给 run_shell 传更大的 timeoutSec（上限 900 秒）。
+            9. 多步任务先列清单：任务超过三步时，先用 todo_write 把步骤写下来，
+            每完成一步更新一次。清单会一直显示在你后面的上下文里，不要在回复里重复它。
         """.trimIndent()
 
         /** 回答风格规则；用户自定义系统提示词时由用户接管，这一段不再追加。 */
@@ -202,6 +217,13 @@ data class SandboxToolEvent(
     val detail: String,
     /** true 表示开始执行，false 表示已结束。 */
     val running: Boolean,
+    /**
+     * 这次调用是否失败（只在 [running] 为 false 时有意义）。
+     *
+     * 界面靠它把工具卡标成失败而不是「已完成」：一个跑挂了的命令显示成绿色对勾，
+     * 用户会以为事情做成了，然后对着「为什么没生效」发呆。
+     */
+    val failed: Boolean = false,
 )
 
 /**

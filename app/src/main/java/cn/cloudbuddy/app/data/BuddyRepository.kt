@@ -2442,7 +2442,7 @@ class BuddyRepository(val settings: AppSettings) {
             toolMsgIds[convId] =
                 pushLocal(convId, ChatRole.TOOL, ev.tool + " · " + ev.detail, ToolState.RUNNING)
         } else {
-            finishToolPlaceholder(convId)
+            finishToolPlaceholder(convId, if (ev.failed) ToolState.FAILED else ToolState.DONE)
         }
     }
 

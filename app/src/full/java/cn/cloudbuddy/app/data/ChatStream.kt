@@ -70,20 +70,6 @@ sealed interface ChatMsg {
 /** 一次工具调用请求（由模型发起）。[arguments] 是尚未解析的 JSON 文本。 */
 data class ChatToolCall(val id: String, val name: String, val arguments: String)
 
-/**
- * 引擎可调用的工具的最小接口。刻意不绑定 Koog：
- * 沙箱工具、技能工具、MCP 工具各自有来源，在装配层统一适配成这个形状。
- */
-interface ChatTool {
-    val name: String
-    val description: String
-
-    /** JSON Schema 形状的 `parameters` 对象。 */
-    val parameters: JsonObject
-
-    suspend fun execute(args: JsonObject): String
-}
-
 /** 一次流式请求收尾后的汇总。 */
 data class ChatStreamResult(
     val content: String,
@@ -95,6 +81,10 @@ data class ChatStreamResult(
 /**
  * 流式客户端。一个实例一个 HttpClient（连接池跨轮复用），
  * 会话结束时上层负责 close。
+ *
+ * 引擎只认「已经拼好的 tool schema」而不认工具对象：工具怎么执行、
+ * 要不要审批、结果怎么截断，全是上层 agent 循环的事。这样换工具框架
+ * （Koog → 自研 [cn.cloudbuddy.app.data.agent.AgentTool]）不用碰协议层。
  */
 class OpenAiStreamClient : java.io.Closeable {
 
@@ -117,12 +107,12 @@ class OpenAiStreamClient : java.io.Closeable {
     suspend fun stream(
         config: CustomModelConfig,
         messages: List<ChatMsg>,
-        tools: List<ChatTool> = emptyList(),
+        toolSpecs: List<JsonObject> = emptyList(),
         onReasoningDelta: (String) -> Unit = {},
         onContentDelta: (String) -> Unit = {},
     ): ChatStreamResult {
         val url = config.streamUrl
-        val body = buildRequestBody(config, messages, tools)
+        val body = buildRequestBody(config, messages, toolSpecs)
 
         val content = StringBuilder()
         val reasoning = StringBuilder()
@@ -216,8 +206,8 @@ class OpenAiStreamClient : java.io.Closeable {
     private fun buildRequestBody(
         config: CustomModelConfig,
         messages: List<ChatMsg>,
-        tools: List<ChatTool>,
-    ): String = ChatRequest.build(config, messages, tools)
+        toolSpecs: List<JsonObject>,
+    ): String = ChatRequest.build(config, messages, toolSpecs)
 
     /** delta 里的字段可能缺失或为 null；只接受真正的字符串基本量。 */
     private val JsonElement?.jsonPrimitiveOrNull: JsonPrimitive?
@@ -263,23 +253,14 @@ internal object ChatRequest {
     fun build(
         config: CustomModelConfig,
         messages: List<ChatMsg>,
-        tools: List<ChatTool>,
+        toolSpecs: List<JsonObject>,
     ): String = buildJsonObject {
         put("model", config.modelId)
         put("stream", true)
         put("temperature", config.temperature.coerceIn(0.0, 2.0))
         put("messages", JsonArray(messages.map { it.toJson() }))
-        if (tools.isNotEmpty()) {
-            put("tools", JsonArray(tools.map { t ->
-                buildJsonObject {
-                    put("type", "function")
-                    put("function", buildJsonObject {
-                        put("name", t.name)
-                        put("description", t.description)
-                        put("parameters", t.parameters)
-                    })
-                }
-            }))
+        if (toolSpecs.isNotEmpty()) {
+            put("tools", JsonArray(toolSpecs))
             put("tool_choice", "auto")
         }
         // 思考参数（reasoning_effort / enable_thinking 这类）按端点风格平铺。
@@ -335,46 +316,4 @@ internal object ChatRequest {
             put("content", content)
         }
     }
-}
-
-/** 把 Koog 工具表里的工具适配成 [ChatTool]（描述转 JSON Schema，执行走 decodeArgs）。 */
-@Suppress("UNCHECKED_CAST")
-fun Tool<*, *>.asChatTool(): ChatTool {
-    val tool = this
-    val d = tool.descriptor
-    val params = (d.requiredParameters + d.optionalParameters)
-    return object : ChatTool {
-        override val name = d.name
-        override val description = d.description
-        override val parameters: JsonObject = buildJsonObject {
-            put("type", "object")
-            putJsonObject("properties") {
-                params.forEach { p -> put(p.name, schemaOf(p.type)) }
-            }
-            putJsonArray("required") {
-                d.requiredParameters.forEach { add(JsonPrimitive(it.name)) }
-            }
-        }
-
-        override suspend fun execute(args: JsonObject): String {
-            val decoded = (tool as Tool<Any, Any>).decodeArgs(args)
-            return tool.execute(decoded).toString()
-        }
-    }
-}
-
-/** Koog 参数类型 → JSON Schema 片段。认不出的类型按 string 兜底。 */
-private fun schemaOf(type: ToolParameterType): JsonObject = when (type) {
-    is ToolParameterType.String -> buildJsonObject { put("type", "string") }
-    is ToolParameterType.Integer -> buildJsonObject { put("type", "integer") }
-    is ToolParameterType.Boolean -> buildJsonObject { put("type", "boolean") }
-    is ToolParameterType.Enum -> buildJsonObject {
-        put("type", "string")
-        putJsonArray("enum") { type.entries.forEach { add(JsonPrimitive(it)) } }
-    }
-    is ToolParameterType.List -> buildJsonObject {
-        put("type", "array")
-        put("items", schemaOf(type.itemsType))
-    }
-    else -> buildJsonObject { put("type", "string") }
 }

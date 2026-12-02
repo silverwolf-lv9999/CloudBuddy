@@ -35,11 +35,12 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.6.1
-        // （versionCode 40，tag 在 8fe3800），所以这一版就是 1.6.2 / 41。
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.6.2
+        // （versionCode 41），这一版把本地 agent 框架整体换掉了（见 NOTICE），
+        // 属于行为变化较大的一次，按次版本号走 1.7.0 / 42。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 41
-        versionName = "1.6.2"
+        versionCode = 42
+        versionName = "1.7.0"
         vectorDrawables { useSupportLibrary = true }
     }
 

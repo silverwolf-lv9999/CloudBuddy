@@ -40,6 +40,14 @@ class AppSettings(context: Context) {
     val localSkills = LocalSkillStore(java.io.File(context.applicationContext.filesDir, "skills"), prefs)
 
     /**
+     * 本机会话的多步任务清单（agent 的 `todo_write` 工具写它）。
+     *
+     * 放在这里而不是沙箱里：它是「模型自己的工作记忆」，用户不需要在
+     * 云端工作区里看到一堆 todo 文件；而按会话分键之后，换会话不会串。
+     */
+    val todos = TodoBoard(prefs)
+
+    /**
      * 本机会话的完整消息流（思考、工具调用、回答、失败记录都在里面）。
      *
      * 放在 `filesDir/sessions` 下按会话一个 JSON：内容比偏好项大得多，
@@ -263,7 +271,7 @@ class AppSettings(context: Context) {
 
     /** 单轮最多迭代次数（推理 + 工具调用算一轮）。 */
     var customMaxIterations: Int
-        get() = prefs.getInt("custom_max_iter", 40)
+        get() = prefs.getInt("custom_max_iter", 60)
         set(value) = prefs.edit().putInt("custom_max_iter", value.coerceIn(1, 200)).apply()
 
     /**

@@ -1,0 +1,37 @@
+CloudBuddy（云伴 WorkBuddy 客户端）
+Copyright (C) 2026 CloudBuddy contributors
+
+本程序是自由软件：你可以依据自由软件基金会发布的 GNU 通用公共许可证
+（第 3 版或你选择的任何更新版本）的条款重新分发和/或修改它。
+
+本程序分发时希望它有用，但不提供任何担保，甚至不提供适销性或特定用途
+适用性的默示担保。详见 GNU 通用公共许可证。
+
+你应该已经随本程序收到了 GNU 通用公共许可证的副本（见 LICENSE）。
+如果没有，见 <https://www.gnu.org/licenses/>。
+
+---
+
+## 第三方代码来源
+
+本项目 **1.7.0 起** 从 MIT 改为 GPL-3.0，原因是本地 Agent 框架（`app/src/full/
+java/cn/cloudbuddy/app/data/agent/`）移植自下面这个同样是 GPL-3.0 的项目。
+依 GPL-3.0 第 5 条，这里保留原始版权声明与来源说明。
+
+### DSH-Watch（DSH 肥鱼）
+
+- 仓库：https://github.com/dsdzm/DSH-Watch
+- 版权：Copyright (C) dsdzm 及贡献者
+- 许可：GNU General Public License v3.0
+- 使用范围：设备本地 Agent 框架的架构与实现，包括工具抽象
+  （`ToolSafety` / `ToolResult` / `ToolContext` / `AgentTool`）、JSON Schema 构造器、
+  参数宽容解析、工具注册表与工具名归一化、无进展检测（ProgressTracker）、
+  以及工具描述与提示词的写法。
+- 修改说明：为适配 WorkBuddy 云端沙箱做了改写——工具执行从「设备本地」换成
+  「E2B envd 远程命令」，去掉了设备操控 / B站 / 角色扮演 / 插件等与本项目无关的部分，
+  工具集重写为云端文件与 shell 操作。
+
+### 其他参考（仅借鉴设计，未复制代码）
+
+- [RikkaHub](https://github.com/rikkahub/rikkahub)：界面组织、提供商与模型管理、本机会话落盘的做法。
+- [Wearbuddy](https://github.com/Oride-it/Wearbuddy)：WorkBuddy 云端接口的复原。

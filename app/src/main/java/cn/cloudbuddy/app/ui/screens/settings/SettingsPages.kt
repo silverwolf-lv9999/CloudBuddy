@@ -596,7 +596,8 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                             )
                         }
                         Text(
-                            "最大迭代：单轮里「推理 + 工具调用」的次数上限，长任务需要更大。" +
+                            "最大迭代：单轮里「推理 + 工具调用」的硬上限，只防跑飞。" +
+                                "正常情况下 agent 会在「连续几步没有新进展」时自己停下，不受这个数限制。" +
                                 "历史轮数：每轮回放给模型的历史上限，越大越连贯也越费 token。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
