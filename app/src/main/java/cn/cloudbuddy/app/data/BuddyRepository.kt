@@ -1336,6 +1336,23 @@ class BuddyRepository(val settings: AppSettings) {
         _ui.value = _ui.value.copy(account = account.copy(phone = settings.accountHint))
     }
 
+    /**
+     * 给老的自定义会话补一次云端标题前缀。
+     *
+     * 每个会话只试一次（成功就不再出现在列表刷新里；失败也不反复打服务端——
+     * 用户可能正好离线，每次轮询都发一次 rename 只会刷出一串错误提示）。
+     */
+    private fun backfillCustomTitle(id: String, current: String) {
+        if (!titleFixTried.add(id)) return
+        val fixed = CustomSessionTitle.markedWithin(current)
+        // 失败就留在 tried 里：界面已经按带前缀显示了，云端名字没改成不影响本机使用，
+        // 反复重试只会在离线时刷出一串错误。
+        scope.launch { runCatching { api.rename(id, fixed) } }
+    }
+
+    /** 已经尝试过补标题前缀的会话（只在本进程内有效，避免每 30 秒重复打服务端）。 */
+    private val titleFixTried = HashSet<String>()
+
     suspend fun refreshConversations() {
         val list = runCatching { api.listConversations() }.getOrElse {
             _events.tryEmit(it.message ?: "会话列表加载失败")
@@ -1345,18 +1362,28 @@ class BuddyRepository(val settings: AppSettings) {
         // 主页所有卡片跟着重组一次，哪怕内容一模一样（用户看到的「卡卡的」一大半是它）。
         val active = _ui.value.activeId
         val merged = list.map { remote ->
+            // 1.7.5 之前建的自定义会话，云端标题没前缀：旧设备、旧版本都认不出来。
+            // 显示上先补好（本机立刻正确），再后台把云端名字改掉（一次），
+            // 之后所有设备看到的就都是带前缀的标题。当前会话也要补，
+            // 否则列表里那条和顶栏的写法会不一样。
+            val shown = if (isCustomConv(remote.id) && !CustomSessionTitle.isMarked(remote.title)) {
+                backfillCustomTitle(remote.id, remote.title)
+                remote.copy(title = CustomSessionTitle.marked(remote.title))
+            } else {
+                remote
+            }
             when {
-                remote.id == active -> remote.copy(
+                shown.id == active -> shown.copy(
                     state = _ui.value.state,
-                    artifacts = _ui.value.artifacts.ifEmpty { remote.artifacts },
+                    artifacts = _ui.value.artifacts.ifEmpty { shown.artifacts },
                     ask = _ui.value.ask
                 )
                 // 本机会话的「状态」只在本机：云端那条记录是空壳（从没收到过 prompt），
                 // 它的状态位要么恒为 null，要么是这条会话还是云会话时的历史残留。
                 // 直接采信就会看到「本机」标签旁边挂着「云端执行中」，而且永远不消失。
                 // 真实情况只有一种：本进程里有没有它的 job 在跑（进程一死，agent 也就没了）。
-                isLocalConv(remote.id) -> remote.asLocal()
-                else -> remote
+                isLocalConv(shown.id) -> shown.asLocal()
+                else -> shown
             }
         }
         val prev = _ui.value
@@ -1416,7 +1443,7 @@ class BuddyRepository(val settings: AppSettings) {
         _ui.value = _ui.value.copy(modelsLoading = true, modelError = null)
         val provider = providerId.takeIf { it.isNotBlank() }?.let { settings.providerOf(it) }
         val r = if (provider != null) {
-            catalog.fetch(provider.baseUrl, provider.apiKey)
+            catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent)
         } else {
             catalog.fetch(settings.customBaseUrl, settings.customApiKey)
         }
@@ -1537,14 +1564,14 @@ class BuddyRepository(val settings: AppSettings) {
      * 候选清单是该界面的本地状态，加入时才落到「我的模型」。
      */
     suspend fun fetchProviderModels(provider: LlmProvider): CustomModelCatalog.Result =
-        catalog.fetch(provider.baseUrl, provider.apiKey)
+        catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent)
 
     /**
      * 测试一个提供商的连通性：拉一次 /models，拿真实 HTTP 状态与错误详情。
      * 与模型拉取同一通道，报错口径一致，用户不用学两套。
      */
     suspend fun testProvider(provider: LlmProvider): CustomModelCatalog.Result =
-        catalog.fetch(provider.baseUrl, provider.apiKey)
+        catalog.fetch(provider.baseUrl, provider.apiKey, provider.userAgent)
 
     /** 把「我的模型」与当前选中值同步到界面。改完必须调，否则要等下次重启才看见。 */
     fun publishCustomModels() {
@@ -1877,7 +1904,16 @@ class BuddyRepository(val settings: AppSettings) {
             // B 自己若在跑，state 会在下面从它的快照恢复成 RUNNING，不受影响。
             sending = false,
             state = TurnState.IDLE,
-            activeTitle = _ui.value.conversations.firstOrNull { it.id == id }?.title ?: "会话",
+            activeTitle = (_ui.value.conversations.firstOrNull { it.id == id }?.title ?: "会话")
+                .let { t ->
+                    // 列表还没刷新到这条时，云端标题可能仍是旧的无前缀版本；
+                    // 聊天页顶栏与列表用同一套写法，看着才像一条会话。
+                    if (isCustomConv(id) && !CustomSessionTitle.isMarked(t)) {
+                        CustomSessionTitle.marked(t)
+                    } else {
+                        t
+                    }
+                },
             // 两套模型的 ID 不通用：本机会话只能显示本机模型，
             // 拿云端模型 ID 去请求第三方端点只会得到一句 404。
             selectedModel = if (local) settings.customModelFor(id) else settings.modelFor(id),
@@ -2256,7 +2292,8 @@ class BuddyRepository(val settings: AppSettings) {
      * 所以这里连模型都不传——会话只当沙箱载体，不在云端挂用不到的模型。
      */
     private suspend fun createCustomConversation(title: String): String {
-        val name = title.trim().take(24).ifBlank { "自定义会话" }
+        // 前缀写进**云端标题**：同账号换设备只同步这一个名字，本机标记带不过去。
+        val name = CustomSessionTitle.markedWithin(title)
         val created = runCatching { api.createConversation("") }
             .recoverCatching { api.createConversation(name) }
             .getOrThrow()
@@ -2951,11 +2988,146 @@ class BuddyRepository(val settings: AppSettings) {
         }
     }
 
+    // ---------- 备份与恢复（自定义会话记录） ----------
+
+    /**
+     * 导出本机所有自定义会话的完整消息流。
+     *
+     * 只导自定义会话：云端会话的记录本来就在服务端，换设备重新拉一遍就有；
+     * 自定义会话的推理跑在手机上，云端那条是空壳，不导就真的丢了。
+     *
+     * 返回 (JSON 文本, 会话数, 消息条数)，界面用来报「导出了多少」。
+     */
+    suspend fun exportCustomSessions(): Triple<String, Int, Int> = withContext(Dispatchers.IO) {
+        // 只认「明确是本机会话」的那些：sessionStore 里也有云端会话的历史缓存，
+        // 那些记录云端有、没必要塞进备份（也不该让用户以为备份只含自定义会话）。
+        val ids = settings.sessionStore.ids().filter { isCustomConv(it) || settings.isLocal(it) }
+        val conversations = _ui.value.conversations
+        val entries = ids.mapNotNull { id ->
+            val messages = settings.sessionStore.messages(id)
+            if (messages.isEmpty()) return@mapNotNull null
+            SessionBackup.Entry(
+                id = id,
+                // 列表还没刷到这条时用 id 尾段兜底：备份里出现一条空标题，
+                // 换设备导入后用户分不清哪条是哪条。
+                title = conversations.firstOrNull { it.id == id }?.title
+                    ?: ("自定义会话 " + id.takeLast(4)),
+                model = runCatching { settings.customModelFor(id) }.getOrDefault(""),
+                updatedAt = messages.lastOrNull()?.at ?: 0L,
+                messages = messages,
+            )
+        }
+        val backup = SessionBackup.Backup(
+            exportedAt = System.currentTimeMillis(),
+            appVersion = "CloudBuddy " + cn.cloudbuddy.app.BuildConfig.VERSION_NAME,
+            entries = entries,
+        )
+        Triple(SessionBackup.encode(backup), entries.size, backup.messageCount)
+    }
+
+    /**
+     * 导入一份备份，按会话合并进本机记录。
+     *
+     * 合并规则见 [SessionBackup.merge]：同一条消息只留一份，本地已有的不会被覆盖。
+     * 导入的会话如果云端列表里没有（换了账号 / 那条会话已被删），补一条本地条目，
+     * 否则用户会「导入成功但哪都找不到」。
+     */
+    suspend fun importCustomSessions(raw: String): Result<String> = runCatching {
+        val backup = SessionBackup.decode(raw)
+            ?: throw CloudException("这不是一份能识别的备份：缺少 sessions 字段")
+        if (backup.entries.isEmpty()) throw CloudException("备份里没有任何会话记录")
+        var added = 0
+        val imported = ArrayList<Conversation>()
+        backup.entries.forEach { entry ->
+            val local = settings.sessionStore.messages(entry.id)
+            val merged = SessionBackup.merge(local, entry.messages)
+            added += (merged.size - local.size).coerceAtLeast(0)
+            // 整份替换而不是 append：合并结果已经包含本地全部消息，append 会重排顺序。
+            settings.sessionStore.replace(entry.id, merged)
+            settings.markCustomConversation(entry.id)
+            settings.setEngineFor(entry.id, AppSettings.ENGINE_CUSTOM)
+            imported.add(
+                Conversation(
+                    id = entry.id,
+                    title = CustomSessionTitle.markedWithin(entry.title),
+                    model = entry.model.takeIf { it.isNotBlank() },
+                    updatedAt = entry.updatedAt,
+                    preview = merged.lastOrNull { it.role == ChatRole.USER }?.text?.take(60).orEmpty(),
+                )
+            )
+        }
+        // 云端列表里没有的会话补进列表，否则导入完看不到。
+        val known = _ui.value.conversations.mapTo(HashSet()) { it.id }
+        val extra = imported.filter { it.id !in known }
+        if (extra.isNotEmpty()) {
+            _ui.value = _ui.value.copy(
+                conversations = (extra + _ui.value.conversations).sortedByDescending { it.updatedAt }
+            )
+        }
+        // 正在看的会话被合并过：重画一遍，不然屏幕上是旧的那份。
+        _ui.value.activeId?.let { active ->
+            if (backup.entries.any { it.id == active }) runCatching { restoreCustomConversation(active) }
+        }
+        "导入 ${backup.entries.size} 个会话，新增 $added 条消息"
+    }
+
+    private fun webdavClient(): WebDavClient {
+        if (!settings.webdavConfigured) {
+            throw WebDavClient.WebDavException("先填 WebDAV 地址、账号与密码")
+        }
+        return WebDavClient(settings.webdavUrl, settings.webdavUser, settings.webdavPass)
+    }
+
+    /** 测试连接：只列目录，不写任何东西。 */
+    suspend fun webdavTest(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching { webdavClient().test() }
+    }
+
+    /** 立即备份：导出 → 上传到远端目录（目录不存在会自动建）。 */
+    suspend fun webdavBackup(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (json, sessions, _) = exportCustomSessions()
+            if (sessions == 0) throw CloudException("本机还没有自定义会话记录，没什么可备份的")
+            val name = WebDavClient.backupFileName()
+            webdavClient().upload(settings.webdavPath, name, json.toByteArray(Charsets.UTF_8))
+            settings.webdavLastBackup = System.currentTimeMillis()
+            "已备份 $sessions 个会话到 ${settings.webdavPath}/$name"
+        }
+    }
+
+    /** 远端备份列表（按修改时间新到旧）。 */
+    suspend fun webdavBackups(): Result<List<WebDavClient.RemoteFile>> = withContext(Dispatchers.IO) {
+        runCatching {
+            webdavClient().list(settings.webdavPath)
+                .filter { !it.isDir && it.name.endsWith(".json", ignoreCase = true) }
+                .sortedByDescending { it.modifiedAt }
+        }
+    }
+
+    /** 从远端某个备份文件恢复（同样走合并）。 */
+    suspend fun webdavRestore(name: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = webdavClient().download(settings.webdavPath, name)
+            val raw = bytes.toString(Charsets.UTF_8)
+            if (!SessionBackup.looksLikeBackup(raw)) {
+                throw CloudException("$name 不是本应用的备份文件")
+            }
+            importCustomSessions(raw).getOrThrow()
+        }
+    }
+
     fun renameConversation(id: String, title: String) {
+        // 自定义会话的标题前缀是要给「别的设备」看的，用户改名时也得保留，
+        // 否则改一次名这条会话在另一台设备上就又变回认不出来的普通会话。
+        val finalTitle = if (isCustomConv(id)) {
+            CustomSessionTitle.markedWithin(title)
+        } else {
+            title
+        }
         scope.launch {
-            runCatching { api.rename(id, title) }
+            runCatching { api.rename(id, finalTitle) }
                 .onSuccess {
-                    if (_ui.value.activeId == id) _ui.value = _ui.value.copy(activeTitle = title)
+                    if (_ui.value.activeId == id) _ui.value = _ui.value.copy(activeTitle = finalTitle)
                     refreshConversations()
                 }
                 .onFailure { _events.tryEmit("重命名失败：" + readable(it)) }
@@ -3174,6 +3346,20 @@ class BuddyRepository(val settings: AppSettings) {
             (settings.isLocal(id) ||
                 settings.isCustomConversation(id) ||
                 settings.sessionStore.has(id))
+
+    /**
+     * 这条会话是不是「本机模型」跑的。
+     *
+     * 与 [isLocalConv] 不同：后者包含「本机有消息记录」的云端会话（比如从云端回过
+     * 历史的），那些会话的云端标题本来就正常，不该被加上自定义前缀。
+     * 这里只认显式的引擎绑定，且必须**显式绑过**——[AppSettings.engineFor] 在没绑过时
+     * 会回落到全局默认，用户把全局默认切成自定义后，所有会话都会被误判。
+     */
+    private fun isCustomConv(id: String?): Boolean =
+        id != null &&
+            (settings.isCustomConversation(id) ||
+                (settings.hasEngineFor(id) &&
+                    settings.engineFor(id) == AppSettings.ENGINE_CUSTOM))
 
     private suspend fun sessionOf(id: String): CloudSession {
         sessions[id]?.let { return it }

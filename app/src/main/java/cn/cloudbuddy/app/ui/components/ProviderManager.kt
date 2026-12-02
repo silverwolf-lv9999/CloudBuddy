@@ -56,6 +56,7 @@ import cn.cloudbuddy.app.data.CustomModel
 import cn.cloudbuddy.app.data.CustomModelCatalog
 import cn.cloudbuddy.app.data.EndpointResolver
 import cn.cloudbuddy.app.data.LlmProvider
+import cn.cloudbuddy.app.data.UserAgentPresets
 import cn.cloudbuddy.app.data.ModelRegistry
 import cn.cloudbuddy.app.data.ThinkingEffort
 
@@ -370,6 +371,33 @@ fun ProviderDetailPage(
             singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
+        // UA：按 UA 认客户端的网关（agentrouter / claude-code-router 类）会直接 401，
+        // 这里给个输入框 + 两个按真实客户端抓包得到的预设。
+        OutlinedTextField(
+            value = provider.userAgent,
+            onValueChange = { onUpdate(provider.copy(userAgent = it.trim())) },
+            label = { Text("User-Agent（留空用默认）") },
+            placeholder = { Text(UserAgentPresets.WORKBUDDY) },
+            singleLine = true,
+            supportingText = {
+                Text(
+                    "网关按 UA 认客户端时填这里；它同时用于聊天、拉模型与连通性测试。",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            UserAgentPresets.all.forEach { preset ->
+                val active = provider.userAgent == preset.value
+                TextButton(onClick = {
+                    // 再点一次同一个预设 = 取消（回到默认 UA），不用手动清空。
+                    onUpdate(provider.copy(userAgent = if (active) "" else preset.value))
+                }) {
+                    Text(if (active) "✓ " + preset.label else preset.label)
+                }
+            }
+        }
         // 自定义请求头：多行 `Key: Value`，中转站的鉴权 / 归属头从这里加。
         OutlinedTextField(
             value = headersText,

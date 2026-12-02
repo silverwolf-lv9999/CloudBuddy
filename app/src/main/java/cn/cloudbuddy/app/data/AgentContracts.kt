@@ -42,6 +42,13 @@ data class CustomModelConfig(
     val chatPathOverride: String = "",
     /** 提供商的自定义请求头，逐条加在 Authorization 之外。 */
     val extraHeaders: Map<String, String> = emptyMap(),
+    /**
+     * 请求时带的 User-Agent；空 = 用引擎默认（OkHttp 自己那串）。
+     *
+     * 单独一档而不是混在 [extraHeaders] 里：中转站按 UA 认客户端时，用户只需要
+     * 「选一个预设」或粘一串，不必知道请求头语法。
+     */
+    val userAgent: String = "",
     /** 该模型能否工具调用（见 [CustomModel.tools]）。false 时引擎不下发 tools。 */
     val enableTools: Boolean = true,
     /** 该模型能否读图（见 [CustomModel.vision]）。true 时图片以 image_url 直发。 */

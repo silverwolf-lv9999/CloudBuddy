@@ -32,6 +32,16 @@ data class LlmProvider(
     val chatPath: String = "",
     /** 自定义请求头。中转站的鉴权头（如 `HTTP-Referer`、`X-Title`）从这里加。 */
     val headers: Map<String, String> = emptyMap(),
+    /**
+     * 这条提供商请求时带的 User-Agent；空 = 不覆盖，用引擎默认。
+     *
+     * 为什么要单独一个字段而不是塞进 [headers]：不是所有网关都按 UA 放行，但按 UA
+     * 识别客户端的网关（agentrouter、claude-code-router 这类）会直接 401 —— 它要看到
+     * 自己认识的那个客户端名字。放进 headers 也能工作，但用户得知道 `User-Agent`
+     * 这个拼写、还得自己抄一长串；单独给个输入框加两个预设，是照
+     * DSH 官方 dsh-user-agent 插件与 RikkaHub 的 provider 配置做的。
+     */
+    val userAgent: String = "",
 ) {
     val usable: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank()
 
@@ -45,6 +55,8 @@ data class LlmProvider(
         .put("apiKey", apiKey)
         .put("enabled", enabled)
         .put("chatPath", chatPath)
+        // 空 UA 不落盘：老数据的 decode 会自然得到 ""，写进去只是多一个空字段。
+        .putOpt("userAgent", userAgent.takeIf { it.isNotBlank() })
         .put("headers", JSONObject(headers))
 
     companion object {
@@ -74,6 +86,7 @@ data class LlmProvider(
                         enabled = o.optBoolean("enabled", true),
                         chatPath = o.optString("chatPath").trim(),
                         headers = headers,
+                        userAgent = o.optString("userAgent").trim(),
                     )
                 )
             }
@@ -105,4 +118,29 @@ data class LlmProvider(
         fun headersToText(headers: Map<String, String>): String =
             headers.entries.joinToString("\n") { "${it.key}: ${it.value}" }
     }
+}
+
+/**
+ * User-Agent 预设。
+ *
+ * 值不是编的，都来自这两个客户端的真实请求：
+ * - DSH（DeepSeek Harness）：官方 `dsh-user-agent` 插件文档里写的默认值，
+ *   DSH 自己给模型请求加的就是这一串。
+ * - WorkBuddy：桌面端调 API 时请求头里的形态（`WorkBuddy/<版本>`）；
+ *   页面请求才是那串带 Chrome/Electron 的完整 UA。中转站按 `contains("WorkBuddy")`
+ *   判断，短形态更接近真实调用，也不会因为抄了旧版本号里的 Chromium 版本而显得可疑。
+ *
+ * 版本号会随客户端升级变化，这里只是「像某个客户端」的起点，用户可以随时改。
+ */
+object UserAgentPresets {
+
+    const val DSH = "DeepSeek-Harness/0.1 (+https://github.com/deepseek-ai/dsh)"
+    const val WORKBUDDY = "WorkBuddy/5.11.3"
+
+    data class Preset(val label: String, val value: String)
+
+    val all: List<Preset> = listOf(
+        Preset("WorkBuddy", WORKBUDDY),
+        Preset("DSH", DSH),
+    )
 }

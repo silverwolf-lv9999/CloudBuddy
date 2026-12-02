@@ -46,6 +46,11 @@ class CustomEndpointProbe(
         val request = Request.Builder()
             .url(url)
             .addHeader("Authorization", "Bearer " + config.apiKey)
+            .apply {
+                // 探测必须与真实请求同身份：有些网关只对认识 UA 放行，
+                // 探测不带 UA 就会「测试失败但实际能用」。
+                if (config.userAgent.isNotBlank()) addHeader("User-Agent", config.userAgent)
+            }
             .post(payload.toString().toRequestBody(JSON))
             .build()
 

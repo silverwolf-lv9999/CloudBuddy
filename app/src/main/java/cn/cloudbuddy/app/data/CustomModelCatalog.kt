@@ -28,7 +28,12 @@ class CustomModelCatalog(
         val ok: Boolean get() = error == null
     }
 
-    suspend fun fetch(baseUrl: String, apiKey: String): Result = withContext(Dispatchers.IO) {
+    /**
+     * [userAgent] 与聊天请求共用同一份：按 UA 放行的网关，拉不到模型列表往往
+     * 就是 UA 不对（聊天请求能过、列表 401 是同一个原因）。
+     */
+    suspend fun fetch(baseUrl: String, apiKey: String, userAgent: String = ""): Result =
+        withContext(Dispatchers.IO) {
         if (baseUrl.isBlank()) return@withContext Result(emptyList(), "先填接口地址")
         if (apiKey.isBlank()) return@withContext Result(emptyList(), "先填 API Key")
 
@@ -38,6 +43,7 @@ class CustomModelCatalog(
         val request = Request.Builder()
             .url(url)
             .addHeader("Authorization", "Bearer " + apiKey)
+            .apply { if (userAgent.isNotBlank()) addHeader("User-Agent", userAgent) }
             .get()
             .build()
 

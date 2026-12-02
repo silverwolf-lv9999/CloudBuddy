@@ -101,4 +101,38 @@ class LlmProviderTest {
             EndpointResolver.modelsUrl("https://api.deepseek.com")
         )
     }
+    // ---- User-Agent（按 UA 放行的网关）----
+
+    @Test
+    fun `userAgent 往返保留`() {
+        val p = LlmProvider(
+            id = "p-ua",
+            name = "中转",
+            baseUrl = "https://relay.example.com",
+            apiKey = "k",
+            userAgent = UserAgentPresets.WORKBUDDY,
+        )
+        val back = LlmProvider.decodeList(LlmProvider.encodeList(listOf(p))).single()
+        assertEquals(UserAgentPresets.WORKBUDDY, back.userAgent)
+    }
+
+    @Test
+    fun `userAgent 为空时不写进 JSON`() {
+        val p = LlmProvider(id = "p-x", name = "n", baseUrl = "https://x.com", apiKey = "k")
+        assertTrue(!LlmProvider.encodeList(listOf(p)).contains("userAgent"))
+    }
+
+    @Test
+    fun `预设值都是单行且不带首尾空白`() {
+        // UA 里混进换行，OkHttp 会直接抛 IllegalArgumentException（header 值非法），
+        // 而且报错指向请求构造处，用户根本看不出是自己粘贴时带了回车。
+        UserAgentPresets.all.forEach { preset ->
+            assertEquals(preset.value.trim(), preset.value)
+            assertTrue(!preset.value.contains('\n') && !preset.value.contains('\r'))
+            assertTrue(preset.value.isNotBlank())
+        }
+        assertEquals("WorkBuddy", UserAgentPresets.all.first().label)
+        assertTrue(UserAgentPresets.DSH.startsWith("DeepSeek-Harness/"))
+    }
+
 }

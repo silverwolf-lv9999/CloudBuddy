@@ -56,6 +56,7 @@ import cn.cloudbuddy.app.data.FoldMode
 import cn.cloudbuddy.app.ui.screens.settings.AboutSettingsPage
 import cn.cloudbuddy.app.ui.screens.settings.AccountSettingsPage
 import cn.cloudbuddy.app.ui.screens.settings.AppearanceSettingsPage
+import cn.cloudbuddy.app.ui.screens.settings.BackupSettingsPage
 import cn.cloudbuddy.app.ui.screens.settings.CheckinButton
 import cn.cloudbuddy.app.ui.screens.settings.CustomApiSettingsPage
 import cn.cloudbuddy.app.ui.screens.settings.Divider
@@ -92,6 +93,7 @@ private sealed interface SettingsPage {
     data object LocalSkills : SettingsPage
     data object Appearance : SettingsPage
     data object Cloud : SettingsPage
+    data object Backup : SettingsPage
     data object About : SettingsPage
 }
 
@@ -121,6 +123,7 @@ fun SettingsScreen(
         SettingsPage.LocalSkills -> LocalSkillsPage(ui, repo) { page = SettingsPage.Home }
         SettingsPage.Appearance -> AppearanceSettingsPage(ui, repo) { page = SettingsPage.Home }
         SettingsPage.Cloud -> CloudSettingsPage(ui, repo) { page = SettingsPage.Home }
+        SettingsPage.Backup -> BackupSettingsPage(repo) { page = SettingsPage.Home }
         SettingsPage.About -> AboutSettingsPage(repo) { page = SettingsPage.Home }
     }
 }
@@ -217,6 +220,14 @@ private fun SettingsHome(
                             title = "本机技能",
                             subtitle = localSkillSummary(ui),
                             onClick = { onOpen(SettingsPage.LocalSkills) }
+                        )
+                        Divider()
+                        // 备份的是「本机记录」：自定义会话的消息只在这台手机上，
+                        // 换设备/重装前必须能带走，所以入口放在本机模型这一栏。
+                        SettingsEntryRow(
+                            title = "备份与恢复",
+                            subtitle = backupSummary(repo),
+                            onClick = { onOpen(SettingsPage.Backup) }
                         )
                     }
                 }
@@ -462,6 +473,17 @@ private fun localSkillSummary(ui: AppUiState): String {
     if (all.isEmpty()) return "放 SKILL.md，只对本机会话生效"
     val enabled = all.count { it.enabled }
     return "已启用 $enabled 条 · 共 ${all.size} 条"
+}
+
+/** 备份那一栏的摘要：不读磁盘（列表每次重组都会调它），只说配置状态。 */
+private fun backupSummary(repo: BuddyRepository): String {
+    val s = repo.settings
+    val dav = when {
+        s.webdavLastBackup > 0L -> "WebDAV 已备份过"
+        s.webdavConfigured -> "WebDAV 已配置，还没备份"
+        else -> "WebDAV 未配置"
+    }
+    return "JSON 导入导出 · " + dav
 }
 
 /** 云端那一栏的摘要：技能 / 连接器 / MCP 的数量。 */

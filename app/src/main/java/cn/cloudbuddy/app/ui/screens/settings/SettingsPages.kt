@@ -767,13 +767,14 @@ internal fun AppearanceSettingsPage(ui: AppUiState, repo: BuddyRepository, onBac
                         }
                     )
                     Divider()
-                    ChipSetting(
+                    NumberFieldSetting(
                         title = "一次渲染多少轮对话",
-                        subtitle = "只渲染最近若干轮，更早的往上翻再加载；长对话打开更快。固定档位不够用时可以填自定义值",
-                        options = listOf(10 to "10 轮", 20 to "20 轮", 50 to "50 轮", 0 to "全部"),
-                        selected = historyTurns,
-                        // 0 已经表示「全部」，自定义就从 1 起；上限与 AppSettings 的 coerce 保持一致
-                        customRange = 1..1000
+                        subtitle = "只渲染最近若干轮，更早的往上翻再加载；长对话打开更快。留空或填 0 = 全部",
+                        value = historyTurns,
+                        // 0 已经表示「全部」，所以这里把空串也归到 0；上限与 AppSettings 的 coerce 一致
+                        range = 1..1000,
+                        unit = "轮",
+                        emptyMeans = 0
                     ) {
                         historyTurns = it
                         repo.settings.historyTurns = it

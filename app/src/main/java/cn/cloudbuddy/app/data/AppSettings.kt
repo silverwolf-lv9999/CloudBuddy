@@ -284,6 +284,38 @@ class AppSettings(context: Context) {
         get() = prefs.getString("custom_system_prompt", "").orEmpty()
         set(value) = prefs.edit().putString("custom_system_prompt", value).apply()
 
+    // ---------- 备份（WebDAV） ----------
+    //
+    // 只存连接信息，备份内容本身在用户网盘里。密码与 API Key 同级：只落本机
+    // SharedPreferences，不上传、不写日志、不进沙箱工作区。
+
+    /** WebDAV 服务器地址，支持 http(s):// 与 dav(s)://。 */
+    var webdavUrl: String
+        get() = prefs.getString("webdav_url", "").orEmpty()
+        set(value) = prefs.edit().putString("webdav_url", value.trim()).apply()
+
+    var webdavUser: String
+        get() = prefs.getString("webdav_user", "").orEmpty()
+        set(value) = prefs.edit().putString("webdav_user", value.trim()).apply()
+
+    var webdavPass: String
+        get() = prefs.getString("webdav_pass", "").orEmpty()
+        set(value) = prefs.edit().putString("webdav_pass", value).apply()
+
+    /** 远端目录（相对服务器地址），默认 `CloudBuddy`：不存在时自动建。 */
+    var webdavPath: String
+        get() = prefs.getString("webdav_path", DEFAULT_WEBDAV_PATH).orEmpty()
+            .ifBlank { DEFAULT_WEBDAV_PATH }
+        set(value) = prefs.edit().putString("webdav_path", value.trim().trim('/')).apply()
+
+    /** 上次备份成功的时间（0 = 从没备份过），列表页显示用。 */
+    var webdavLastBackup: Long
+        get() = prefs.getLong("webdav_last_backup", 0L)
+        set(value) = prefs.edit().putLong("webdav_last_backup", value).apply()
+
+    val webdavConfigured: Boolean
+        get() = webdavUrl.isNotBlank() && webdavUser.isNotBlank() && webdavPass.isNotBlank()
+
     /**
      * 用户自己维护的模型清单（不是 `GET /models` 的原始回包）。
      *
@@ -481,6 +513,7 @@ class AppSettings(context: Context) {
             // 路径与自定义请求头是提供商级配置：同一个端点上的所有模型共用。
             chatPathOverride = provider?.chatPath.orEmpty(),
             extraHeaders = provider?.headers ?: emptyMap(),
+            userAgent = provider?.userAgent.orEmpty(),
             // 能力开关是模型级的：能不能调工具、能不能读图，每个模型各一份。
             enableTools = entry?.tools ?: true,
             enableVision = entry?.vision ?: false,
@@ -765,6 +798,9 @@ class AppSettings(context: Context) {
 
         /** 推理引擎：本机 agent + 用户自带的 OpenAI 兼容 API（不扣积分）。 */
         const val ENGINE_CUSTOM = "custom"
+
+        /** WebDAV 远端默认目录名（与 RikkaHub 的 rikkahub_backups 同一个思路：按应用分目录）。 */
+        const val DEFAULT_WEBDAV_PATH = "CloudBuddy"
 
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UQ1A.240205.002) " +

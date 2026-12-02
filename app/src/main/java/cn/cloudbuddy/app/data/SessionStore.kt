@@ -141,6 +141,25 @@ class SessionStore(
         loaded(conversationId).isNotEmpty() || fileOf(conversationId).isFile
 
     /**
+     * 磁盘上所有有记录的会话 id（备份导出用）。
+     *
+     * 文件名是「清洗后的 id + 哈希」，反推不出原 id，所以只能把每个 JSON 里的 `id`
+     * 读出来。备份是低频操作（用户手动点），一次读几十个小文件可以接受。
+     */
+    @Synchronized
+    fun ids(): List<String> {
+        val files = runCatching {
+            dir.listFiles()?.filter { it.isFile && it.name.endsWith(".json") }.orEmpty()
+        }.getOrDefault(emptyList())
+        return files.mapNotNull { f ->
+            runCatching {
+                val id = JSONObject(f.readText()).optString("id").trim()
+                id.ifBlank { null }
+            }.getOrNull()
+        }
+    }
+
+    /**
      * 追加一条并落盘。
      *
      * 连续两条完全相同的同角色消息会被合并：提问有两处入口（仓储拿到沙箱前先记一笔、

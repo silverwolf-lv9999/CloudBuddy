@@ -35,12 +35,13 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.3
-        // （versionCode 45），这一版让本机会话的工具行与云端对齐（输出/状态/标题），
-        // 并给加载轮数加自定义，走修订号 1.7.4 / 46。
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.4
+        // （versionCode 46），这一版给自定义会话加标题前缀、加载轮数改输入框、
+        // 自定义 API 加 UA 预设，并新增会话记录备份（本地 JSON + WebDAV），
+        // 走修订号 1.7.5 / 47。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 46
-        versionName = "1.7.4"
+        versionCode = 47
+        versionName = "1.7.5"
         vectorDrawables { useSupportLibrary = true }
     }
 

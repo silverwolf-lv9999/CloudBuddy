@@ -121,6 +121,8 @@ class OpenAiStreamClient : java.io.Closeable {
 
         http.preparePost(url) {
             bearerAuth(config.apiKey)
+            // UA 先写，自定义请求头后写：用户在 headers 里显式给了 User-Agent 时以他为准。
+            if (config.userAgent.isNotBlank()) header(HttpHeaders.UserAgent, config.userAgent)
             // 提供商的自定义请求头（中转站常要 Referer / X-Title 之类），覆盖默认值时放后面生效。
             config.extraHeaders.forEach { (k, v) ->
                 if (k.isNotBlank() && v.isNotBlank()) header(k, v)
