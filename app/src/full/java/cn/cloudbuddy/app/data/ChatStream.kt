@@ -130,11 +130,56 @@ class OpenAiStreamClient : java.io.Closeable {
         toolSpecs: List<JsonObject> = emptyList(),
         onReasoningDelta: (String) -> Unit = {},
         onContentDelta: (String) -> Unit = {},
+        onProtocolLearned: (ApiProtocol) -> Unit = {},
     ): ChatStreamResult {
-        val protocol = config.effectiveProtocol
+        val requested = config.effectiveProtocol
+        return try {
+            attempt(config, requested, messages, toolSpecs, onReasoningDelta, onContentDelta)
+        } catch (e: ChatStreamException) {
+            /*
+             * 按服务端的**原话**纠正请求，而不是把 400 原样丢给用户。
+             *
+             * 两种真实遇到的 400：
+             * 1. 网关停用了 chat/completions，body 里写着「请改用 /v1/responses」。
+             *    这时候客户端配置（地址结尾是 /v1）完全没错，是协议选错了 ——
+             *    用户看着「地址和 Key 都对」却永远调不通，改什么都是 400。
+             * 2. Responses 端点不接受回传的 reasoning item。store=false 时我们
+             *    必须原样带回，但有些中转会拒（它自己没存过那条 item）。去掉再试一次，
+             *    代价只是丢掉上一轮的隐藏推理，好过整轮报错。
+             */
+            when {
+                requested == ApiProtocol.CHAT && e.expectsResponses() -> {
+                    val result = attempt(
+                        config.copy(protocol = ApiProtocol.RESPONSES.key),
+                        ApiProtocol.RESPONSES, messages, toolSpecs,
+                        onReasoningDelta, onContentDelta,
+                    )
+                    // 记住了下次就不用再撞一次 400。
+                    runCatching { onProtocolLearned(ApiProtocol.RESPONSES) }
+                    result
+                }
+
+                requested == ApiProtocol.RESPONSES && e.rejectsEchoedItems() ->
+                    attempt(config, ApiProtocol.RESPONSES, messages, toolSpecs, onReasoningDelta, onContentDelta, echoItems = false)
+
+                else -> throw e
+            }
+        }
+    }
+
+    /** 发一次请求。协议由调用方定，不做任何猜测——猜测只发生在 [stream] 的 catch 里。 */
+    private suspend fun attempt(
+        config: CustomModelConfig,
+        protocol: ApiProtocol,
+        messages: List<ChatMsg>,
+        toolSpecs: List<JsonObject>,
+        onReasoningDelta: (String) -> Unit,
+        onContentDelta: (String) -> Unit,
+        echoItems: Boolean = true,
+    ): ChatStreamResult {
         val url = config.streamUrl
         val body = when (protocol) {
-            ApiProtocol.RESPONSES -> ResponsesRequest.build(config, messages, toolSpecs)
+            ApiProtocol.RESPONSES -> ResponsesRequest.build(config, messages, toolSpecs, echoItems)
             else -> ChatRequest.build(config, messages, toolSpecs)
         }
 
@@ -147,7 +192,7 @@ class OpenAiStreamClient : java.io.Closeable {
         }.execute { response: HttpResponse ->
             if (!response.status.isSuccess()) {
                 val err = runCatching { response.bodyAsText() }.getOrNull().orEmpty()
-                throw ChatStreamException(describeHttpError(response.status.value, err))
+                throw ChatStreamException(describeHttpError(response.status.value, err), response.status.value, err)
             }
             readEvents(response) { obj ->
                 if (protocol == ApiProtocol.RESPONSES) {
@@ -216,12 +261,20 @@ class OpenAiStreamClient : java.io.Closeable {
         val suffix = detail?.takeIf { it.isNotBlank() } ?: body.take(300)
         // 400 最容易误判：同一句话在「参数不对」与「协议不对」时都会出现。
         // 服务端说缺 input 而没提 messages，基本就是拿 chat 的 body 打了 responses 的地址。
-        val hint = if (code == 400 && suffix.contains("input", ignoreCase = true) &&
-            !suffix.contains("messages", ignoreCase = true)
-        ) {
-            "（看起来这个端点要 Responses 协议：设置 → 本机模型 → 提供商 → 接口协议）"
-        } else {
-            ""
+        val hint = when {
+            suffix.contains("chat_completions_disabled", ignoreCase = true) ->
+                "（这个端点已停用 Chat Completions，只接受 Responses：设置 → 本机模型 → 提供商 → 接口协议）"
+
+            code == 400 && suffix.contains("input", ignoreCase = true) &&
+                !suffix.contains("messages", ignoreCase = true) ->
+                "（看起来这个端点要 Responses 协议：设置 → 本机模型 → 提供商 → 接口协议）"
+
+            // 404 基本只有一种成因：地址少了最后一段。Responses 的路径不是
+            // /v1/chat/completions，用户按老习惯只填到 /v1 就改协议，会打到一个不存在的地址。
+            code == 404 && !body.contains("/v1/responses") ->
+                "（404：地址可能少了 /responses，或这个网关不提供该协议的端点）"
+
+            else -> ""
         }
         return "HTTP $code: $suffix$hint"
     }
@@ -297,7 +350,10 @@ class OpenAiStreamClient : java.io.Closeable {
             when (obj.str("type").orEmpty()) {
                 "response.output_text.delta" -> {
                     val seg = obj.str("delta").orEmpty()
-                    if (seg.isNotEmpty()) {
+                    // 段首的纯空白丢掉。实测的网关（api.xingchiapi.com）在正文前
+                    // 先发一个只含空格的 message item，照收的话每轮回答都以空格开头；
+                    // 正文中间的空行不受影响。
+                    if (seg.isNotEmpty() && !(content.isEmpty() && seg.isBlank())) {
                         content.append(seg)
                         runCatching { onContentDelta(seg) }
                     }
@@ -417,7 +473,9 @@ class OpenAiStreamClient : java.io.Closeable {
             parts.forEach { raw ->
                 val part = raw as? JsonObject ?: return@forEach
                 val text = part.str("text").orEmpty()
-                if (text.isNotEmpty()) content.append(text)
+                // 与 delta 同一套规则：段首纯空白不进来（否则上面那个空 message
+                // 会在 item.done 时被兜底加回来）。
+                if (text.isNotEmpty() && !(content.isEmpty() && text.isBlank())) content.append(text)
             }
         }
 
@@ -469,7 +527,47 @@ class OpenAiStreamClient : java.io.Closeable {
 }
 
 /** 流式请求失败。message 是给用户看的一句话。 */
-class ChatStreamException(message: String) : Exception(message)
+/**
+ * 一次流式调用失败。
+ *
+ * [code] / [body] 不是为了展示（文案在 message 里已经说人话了），而是为了让上层
+ * 能**按服务端的说法纠正自己的请求**：有的网关直接停用了 chat/completions，
+ * 有的不接受回传的 reasoning item，这两种都只能从 400 的 body 里看出来。
+ * 只按状态码判断会把它们混成同一类「400」，然后一律报错给用户。
+ */
+class ChatStreamException(
+    message: String,
+    val code: Int = 0,
+    val body: String = "",
+) : Exception(message)
+
+/**
+ * 服务端明说了「这个端点只收 Responses」。
+ *
+ * 判据是 body 原话，不是状态码：同样 400，参数错、模型不存在、协议不对全都长一个样。
+ * 只看 `responses` 会出现误判（错误文案里常带 `/v1/responses` 的链接），
+ * 所以要求它同时提到被停用的那条路径。
+ */
+private fun ChatStreamException.expectsResponses(): Boolean {
+    if (code !in 400..404) return false
+    val text = body.lowercase()
+    return text.contains("chat_completions_disabled") ||
+        (text.contains("/responses") && text.contains("chat/completions"))
+}
+
+/**
+ * 服务端不认我们回传的 reasoning / function_call item。
+ *
+ * `store=false` 时这些 item 必须原样带回，但有的中转自己没存过，收到就回
+ * 「item not found」。去掉回传内容重试一次即可——丢的是上一轮的隐藏推理，
+ * 不是对话本身。
+ */
+private fun ChatStreamException.rejectsEchoedItems(): Boolean {
+    if (code !in 400..422) return false
+    val text = body.lowercase()
+    if (!text.contains("item")) return false
+    return listOf("not found", "invalid", "unknown", "不支持", "找不到", "无效").any { text.contains(it) }
+}
 
 /** JSON 取值的小工具：两套协议的解析都要在 `JsonElement?` 上反复取字段。 */
 private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
@@ -577,6 +675,14 @@ internal object ResponsesRequest {
         config: CustomModelConfig,
         messages: List<ChatMsg>,
         toolSpecs: List<JsonObject>,
+        /**
+         * 是否把上一轮的 reasoning / function_call item 原样回传。
+         *
+         * 正常必须回传：`store=false` 时服务端手里什么都没有，缺一个就报
+         * item not found。个别中转自己没存过、也不接受回传，那种情况由上层
+         * 关掉这个开关重试一次——丢掉的是隐藏推理，不是对话本身。
+         */
+        echoItems: Boolean = true,
     ): String = buildJsonObject {
         put("model", config.modelId)
         put("stream", true)
@@ -593,7 +699,7 @@ internal object ResponsesRequest {
                 when (m) {
                     is ChatMsg.System -> Unit
                     is ChatMsg.User -> addAll(m.toItems())
-                    is ChatMsg.Assistant -> addAll(m.toItems())
+                    is ChatMsg.Assistant -> addAll(m.toItems(echoItems))
                     is ChatMsg.ToolResult -> add(m.toItem())
                 }
             }
@@ -674,12 +780,14 @@ internal object ResponsesRequest {
         }
     })
 
-    private fun ChatMsg.Assistant.toItems(): List<JsonObject> = buildList {
+    private fun ChatMsg.Assistant.toItems(echoItems: Boolean): List<JsonObject> = buildList {
         // reasoning item 必须原样带回：store=false 时服务端没有上一轮的上下文，
         // 加密推理内容只在客户端手里，少一个下一轮就报「item 找不到」。
-        rawItems.forEach { raw ->
-            val item = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
-            if (item?.str("type") == "reasoning") add(item)
+        if (echoItems) {
+            rawItems.forEach { raw ->
+                val item = runCatching { Json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                if (item?.str("type") == "reasoning") add(item)
+            }
         }
         if (content.isNotBlank()) {
             add(buildJsonObject {

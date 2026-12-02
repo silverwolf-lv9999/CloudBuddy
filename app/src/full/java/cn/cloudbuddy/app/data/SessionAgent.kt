@@ -59,6 +59,11 @@ class SessionAgent(
     private val mcpServers: () -> List<McpServer> = { emptyList() },
     /** 多步任务清单；为空时 todo_write 不可用。 */
     private val todos: TodoBoard? = null,
+    /**
+     * 服务端纠正了协议（比如端点停用了 Chat Completions）时回调。
+     * 上层用它把结论写回配置，下一条消息就不用再撞一次 400。
+     */
+    private val onProtocolLearned: (ApiProtocol) -> Unit = {},
 ) : AgentSession {
 
     /** 本轮执行过的工具摘要，供 [onToolEvent] 之外的持久化使用。 */
@@ -210,6 +215,7 @@ class SessionAgent(
                 config, messages, toolSpecs,
                 onReasoningDelta = { seg -> runCatching { onDelta(ChatRole.THOUGHT, seg) } },
                 onContentDelta = { seg -> runCatching { onDelta(ChatRole.ASSISTANT, seg) } },
+                onProtocolLearned = onProtocolLearned,
             )
             // 这段思考想完了：定稿上层正在流式显示的思考消息。
             if (result.reasoning.isNotBlank()) runCatching { onThought(result.reasoning) }
@@ -579,6 +585,9 @@ class SessionAgentHub(
             skills = settings.localSkills,
             mcpServers = { settings.mcp.localServers() },
             todos = settings.todos,
+            // 端点自己说「只收 Responses」时，把这个结论写进提供商配置：
+            // 本进程内第一次会多一次 400，之后（含重启）都不会再试错。
+            onProtocolLearned = { learned -> settings.rememberProtocol(config.baseUrl, learned.key) },
         )
         agents[conversationId] = created
         return created
@@ -602,7 +611,12 @@ class SessionAgentHub(
                 val client = OpenAiStreamClient()
                 try {
                     val started = System.currentTimeMillis()
-                    val result = client.stream(cfg, listOf(ChatMsg.User("只回复两个字：可用")))
+                    // 诊断同样能纠正协议：这个端点只认 Responses 时，点一次「测试连接」
+                    // 就把提供商配置改对，用户不必自己去猜哪一项选错了。
+                    val result = client.stream(
+                        cfg, listOf(ChatMsg.User("只回复两个字：可用")),
+                        onProtocolLearned = { learned -> settings.rememberProtocol(cfg.baseUrl, learned.key) },
+                    )
                     val cost = System.currentTimeMillis() - started
                     val reply = result.content.trim().ifEmpty { "（模型未返回文本，但请求成功）" }
                     "连接成功（${cost}ms）· 回复：${reply.take(60)}"

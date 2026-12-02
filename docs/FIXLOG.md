@@ -10,6 +10,69 @@
 
 ---
 
+## 1.7.8（v1.7.7 之后：按真实端点实测结果适配）
+
+> **1.7.7 / 49** → **1.7.8 / 50**。
+> 用户给了一个只提供 Responses 的网关（`api.xingchiapi.com`，模型 `gpt-6.1-sol`）让实测。
+> 一共 5 个请求，间隔都在 1 分钟以上，没有并发探测。
+
+### 实测到的事实
+
+| 请求 | 结果 |
+|---|---|
+| `GET /v1/models` | 200，只有一个 `gpt-6.1-sol` |
+| `POST /v1/responses` | 200，标准事件流，答案正确 |
+| `POST /v1/chat/completions` | **400** `chat_completions_disabled`：'本站已停用 /v1/chat/completions，请改用 /v1/responses' |
+| 带 `tools` 的 Responses 请求 | 200，`function_call` item 同时带 `call_id` 与 `id`，arguments 分 7 段增量 |
+| 回传 `function_call` + `function_call_output` | 200，第二轮给出正确最终答案 |
+
+也就是说请求体构造是对的（工具循环都通了），**问题在协议选择**。
+
+### 1. 端点自己说「只收 Responses」时自动改协议
+
+用户填的 `https://api.xingchiapi.com/v1` 完全没错，但「自动」模式按地址结尾判断只能得出
+Chat Completions，于是必然吃一个 400——而 400 的文案以前只是原样抛给用户，
+看起来像「地址或 Key 填错了」，怎么改都还是 400。
+
+现在按服务端的**原话**纠正：
+
+- 400 且 body 含 `chat_completions_disabled`，或同时提到 `/responses` 与 `chat/completions`
+  → 自动用 Responses 重发一次，并把这个结论写回提供商配置（`rememberProtocol`），
+  之后（含重启）不再试错；
+- 「测试连接」也走同一套：点一次诊断就把配置改对，不用用户自己去猜哪一项选错了；
+- 404 补一句「地址可能少了 /responses」——改协议却只填到 `/v1` 是最常见的 404 成因。
+
+### 2. 有推理的一轮，正文前面会多一个空格
+
+这家网关在有推理的回合里**先发一个只含空格的 message item**，真答案在下一个 item：
+
+```
+output_item.added(message " ") → … → output_text.delta(" ") → done
+→ output_item.added(reasoning) → done
+→ output_item.added(message) → 8×delta("1+1 等于 2。") → completed
+```
+
+不处理的话每轮正文都带一个前导空格。现在段首的纯空白 delta 直接丢，
+`item.done` 的整段兜底也走同一规则（否则会在收尾时被加回来）。
+正文中间的空行与列表不受影响（真实抓包里有 `\n\n- ` 这种，已用测试锁住）。
+
+### 3. 回传的 reasoning item 被拒时去掉重试
+
+`store=false` 时推理 item 必须原样带回，但这个网关的 reasoning item 只有
+`encrypted_content`（没有 summary、也不发任何 `reasoning_*_text.delta`），
+换一台中转很可能因为「自己没存过这条 item」而拒绝。现在遇到
+「item … not found / invalid」这类 400 会去掉回传内容重试一次——丢掉的是隐藏推理，
+不是对话本身。
+
+### 验证
+
+新增 `RealEndpointStreamTest`：3 个**真实抓包**的事件流（单轮问答含推理、工具调用、
+工具结果回传后的第二轮）存进 `src/testFull/resources/responses/`，直接回放给解析器；
+外加 2 例自动纠正（chat→responses 真的换了 URL、item 被拒时真的去掉了 cipher）。
+连同既有用例全绿（full 变体 483、base 变体 384，0 失败），三包 lint 0 error。
+
+---
+
 ## 1.7.7（v1.7.6 之后：Responses 下的两个显示问题）
 
 > **1.7.6 / 48** → **1.7.7 / 49**。

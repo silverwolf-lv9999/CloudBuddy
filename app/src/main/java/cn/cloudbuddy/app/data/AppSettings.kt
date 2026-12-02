@@ -356,6 +356,23 @@ class AppSettings(context: Context) {
 
     fun providerOf(id: String): LlmProvider? = llmProviders.firstOrNull { it.id == id }
 
+    /**
+     * 记住「这个地址实际只认某种协议」，下次不用再撞一次 400。
+     *
+     * 只在服务端**自己说**协议不对时调用（见 ChatStream 的自动纠正）。按归一化后的
+     * 地址匹配而不是按 provider id：ChatStream 手里只有配置，没有 id，而地址是
+     * 它唯一能对上的东西。匹配不到就什么都不做——用户可能是在全局字段里手填的地址。
+     */
+    fun rememberProtocol(baseUrl: String, protocol: String) {
+        val key = baseUrl.trim().trimEnd('/')
+        if (key.isBlank() || protocol.isBlank()) return
+        val current = llmProviders
+        val index = current.indexOfFirst { it.baseUrl.trim().trimEnd('/') == key }
+        if (index < 0) return
+        if (current[index].protocol == protocol) return
+        llmProviders = current.toMutableList().also { it[index] = it[index].copy(protocol = protocol) }
+    }
+
     fun upsertProvider(provider: LlmProvider) {
         val current = llmProviders.toMutableList()
         val index = current.indexOfFirst { it.id == provider.id }

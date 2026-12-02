@@ -35,12 +35,12 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.6
-        // （versionCode 48），这一版修 Responses 下的两个显示问题
-        // （思考拖在正文后面、协议选项在窄屏挤成两行），走修订号 1.7.7 / 49。
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.7
+        // （versionCode 49），这一版是拿真实端点（只提供 Responses 的网关）实测后
+        // 的适配：协议自动纠正、真实事件流回归，走修订号 1.7.8 / 50。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 49
-        versionName = "1.7.7"
+        versionCode = 50
+        versionName = "1.7.8"
         vectorDrawables { useSupportLibrary = true }
     }
 
