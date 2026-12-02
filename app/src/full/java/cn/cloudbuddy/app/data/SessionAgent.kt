@@ -153,7 +153,7 @@ class SessionAgent(
         val client = llm.getOrCreate { OpenAiStreamClient() }
 
         // 工具表 = 内置沙箱工具 + 技能读取 + MCP 远端工具。
-        // MCP 是外部依赖，连不上只是少一批工具，不能让整轮对话失败（见 [ensureMcp]）。
+        // MCP 是外部依赖，连不上只是少一批工具，不能让整轮对话失败（见 [ensureMcpTools]）。
         // 模型设置了「不能工具调用」时整表不下发：不支持 function calling 的
         // 端点收到 tools 会直接 400，纯聊天模型也不该被引诱去编工具名。
         val tools = buildTools()

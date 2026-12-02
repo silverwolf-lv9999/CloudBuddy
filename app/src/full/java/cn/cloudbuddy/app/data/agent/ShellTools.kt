@@ -18,12 +18,28 @@ internal object ShellTools {
     /** 目录里不看的名字：构建产物与依赖缓存，进去只会把结果淹掉。 */
     private val SKIP_DIRS = listOf(".git", "node_modules", "build", "dist", ".gradle", "__pycache__", ".venv", "target")
 
+    /**
+     * 沙箱里 python3 的可用性自检。
+     *
+     * 这套工具里的「读文件 / 改文件 / 目录树」都跑在 python 上（`sh` 拼不干净引号与换行）。
+     * 云端镜像带 python3（1.3.x 实测过 `python3 -m http.server`），但镜像换成精简版就没了。
+     * 没有这句的话，模型只会拿到 `sh: 1: python3: not found`，看不出该换个工具；
+     * 有这句，它会被告知改用 run_shell——绕过 python 仍然能干活。
+     */
+    private const val PY_CHECK =
+        """command -v python3 >/dev/null 2>&1 || { echo "[环境] 沙箱里没有 python3，" """ +
+            """"这个工具依赖它，请改用 run_shell 完成同样的操作"; exit 127; }; """
+
     /** 把 python 脚本 + 参数拼成一条命令（脚本走 base64，参数走单引号转义）。 */
     fun pyCommand(script: String, vararg args: String): String {
         val b64 = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_8))
         val quoted = args.joinToString(" ") { ShellQuote.quote(it) }
-        return "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && echo ${ShellQuote.quote(b64)} | base64 -d | python3 - $quoted"
+        return "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && $PY_CHECK" +
+            "echo ${ShellQuote.quote(b64)} | base64 -d | python3 - $quoted"
     }
+
+    /** 同 [PY_CHECK]，供 FileTools 的 payload 路径复用（同一句自检文字） */
+    fun pyCheck(): String = PY_CHECK
 
     fun all(): List<AgentTool> = listOf(RunShell, Grep, Find, ListDir, Tree)
 
@@ -54,13 +70,12 @@ internal object ShellTools {
             val command = strOf(args, "command")
                 ?: return ToolResult.fail("缺少 command 参数：需要一条要执行的命令")
             val timeout = args.intOf("timeoutSec") ?: ToolContext.DEFAULT_TIMEOUT
-            val out = ctx.runTool(
+            return ctx.runToolResult(
                 tool = name,
                 detail = command.take(60),
                 command = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && $command",
                 timeoutSec = timeout,
             )
-            return ToolResult(true, out)
         }
 
         override fun summarize(args: JsonObject) = strOf(args, "command")?.take(70).orEmpty()
@@ -96,15 +111,24 @@ internal object ShellTools {
             val filesOnly = args.boolOf("filesOnly")
             val exclude = SKIP_DIRS.joinToString(" ") { "--exclude-dir=" + ShellQuote.quote(it) }
             val include = glob?.let { "--include=" + ShellQuote.quote(it) } ?: ""
+            // -E 是必须的：模型给正则时几乎总是按 ERE 写（`a|b`、`(x)+`）。
+            // grep 默认是 BRE，那样写不报错、只是静默搜不到——最坏的一种失败，
+            // 模型会得出「这个符号在项目里不存在」的错误结论。
             val mode = when {
-                filesOnly -> "-rl"
-                context > 0 -> "-rnI -C $context"
-                else -> "-rnI"
+                filesOnly -> "-rlE"
+                context > 0 -> "-rnIE -C $context"
+                else -> "-rnIE"
             }
             val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && " +
                 "grep $mode $exclude $include -- ${ShellQuote.quote(pattern)} ${ShellQuote.quote(dir)} 2>&1 | head -300"
-            val out = ctx.runTool(name, pattern.take(40), cmd)
-            return ToolResult(true, out)
+            // 退出码 1 = 没有匹配，这是正常结果不是失败；2 才是正则或路径出错。
+            val r = ctx.runToolResult(name, pattern.take(40), cmd, okCodes = setOf(0, 1))
+            val text = if (r.ok && r.content.none { it.isLetterOrDigit() }) {
+                "（没有匹配「$pattern」的内容）"
+            } else {
+                r.content
+            }
+            return r.copy(content = text)
         }
 
         override fun summarize(args: JsonObject) =
@@ -136,7 +160,7 @@ internal object ShellTools {
             val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && " +
                 "find ${ShellQuote.quote(dir)} \\( $prune -name .DS_Store \\) -prune -o " +
                 "-type f -name ${ShellQuote.quote(glob)} -print 2>/dev/null | head -200"
-            return ToolResult(true, ctx.runTool(name, glob, cmd))
+            return ctx.runToolResult(name, glob, cmd)
         }
 
         override fun summarize(args: JsonObject) = strOf(args, "glob").orEmpty()
@@ -158,7 +182,7 @@ internal object ShellTools {
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
             val dir = strOf(args, "path") ?: ToolContext.WORKDIR
             val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && ls -la -- ${ShellQuote.quote(dir)} 2>&1 | head -200"
-            return ToolResult(true, ctx.runTool(name, dir, cmd))
+            return ctx.runToolResult(name, dir, cmd)
         }
 
         override fun summarize(args: JsonObject) = strOf(args, "path").orEmpty()
@@ -216,7 +240,7 @@ internal object ShellTools {
             val dir = strOf(args, "path") ?: ToolContext.WORKDIR
             val depth = (args.intOf("depth") ?: 2).coerceIn(1, 5)
             val cmd = pyCommand(SCRIPT, dir, depth.toString())
-            return ToolResult(true, ctx.runTool(name, dir, cmd))
+            return ctx.runToolResult(name, dir, cmd)
         }
 
         override fun summarize(args: JsonObject) = strOf(args, "path").orEmpty()

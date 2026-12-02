@@ -36,11 +36,11 @@ android {
         minSdk = 26
         targetSdk = 35
         // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.6.2
-        // （versionCode 41），这一版把本地 agent 框架整体换掉了（见 NOTICE），
-        // 属于行为变化较大的一次，按次版本号走 1.7.0 / 42。
+        // （versionCode 41），1.7.0 把本地 agent 框架整体换掉了（见 NOTICE），
+        // 这一版修的是那次移植里的三处沙箱适配错误，走修订号 1.7.1 / 43。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 42
-        versionName = "1.7.0"
+        versionCode = 43
+        versionName = "1.7.1"
         vectorDrawables { useSupportLibrary = true }
     }
 

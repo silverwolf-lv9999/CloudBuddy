@@ -90,17 +90,19 @@ class ToolContext(
     }
 
     /**
-     * 跑一条命令，返回拼好的文本结果（含 stderr 与退出码）。
+     * 原始执行：拿到 [SandboxExec.Result]，不做成败判断、不拼文本。
      *
      * 失败不抛异常：工具调用的失败要以「文本」的形式回给模型，让它自己调整，
      * 而不是把整轮对话炸掉。取消例外——那是用户点了停止，必须原样往上抛。
+     *
+     * [log] 为 false 时不写终端日志：大文件分块传输会连发好几次，每次都记的话
+     * 终端里只剩下一串 `printf %s '…'`，用户真正想看的命令被淹掉。
      */
-    suspend fun runTool(
-        tool: String,
-        detail: String,
+    suspend fun execute(
         command: String,
         timeoutSec: Int = DEFAULT_TIMEOUT,
-    ): String {
+        log: Boolean = true,
+    ): SandboxExec.Result {
         val startedAt = System.currentTimeMillis()
         val r = exec.run(
             endpoint = endpoint,
@@ -112,9 +114,39 @@ class ToolContext(
         // 命令一跑完就把回执交给终端：那一刻用户正盯着输出看。
         // 「开始 / 结束」的界面事件不在这里发 —— 成败要等 [ToolResult] 才知道，
         // 由调用方（SessionAgent 的 executeTools）统一发，避免出现两张卡。
-        runCatching { onExecuted(command, startedAt, r) }
-        return format(r)
+        if (log) runCatching { onExecuted(command, startedAt, r) }
+        return r
     }
+
+    /**
+     * 跑一条命令，返回可直接回给模型的 [ToolResult]。
+     *
+     * [okCodes] 是「算成功」的退出码集合，默认只有 0。`grep` 要把 1 也算进去：
+     * 无匹配是正常结果，标成失败会让模型以为命令坏了，回头重跑一次同样的搜索。
+     */
+    suspend fun runToolResult(
+        tool: String,
+        detail: String,
+        command: String,
+        timeoutSec: Int = DEFAULT_TIMEOUT,
+        okCodes: Set<Int> = setOf(0),
+    ): ToolResult {
+        val r = execute(command, timeoutSec)
+        val code = r.exitCode
+        // code 为 null 表示协议层没给退出码（老版本 envd / 帧缺失），
+        // 这种情况不能判失败：命令很可能已经跑完了，只是回执不全。
+        val ok = r.error == null && (code == null || code in okCodes)
+        return ToolResult(ok, format(r))
+    }
+
+    /** 只要文本、不关心成败的旧调用点。 */
+    suspend fun runTool(
+        tool: String,
+        detail: String,
+        command: String,
+        timeoutSec: Int = DEFAULT_TIMEOUT,
+        okCodes: Set<Int> = setOf(0),
+    ): String = runToolResult(tool, detail, command, timeoutSec, okCodes).content
 
     private fun format(r: SandboxExec.Result): String {
         val sb = StringBuilder()

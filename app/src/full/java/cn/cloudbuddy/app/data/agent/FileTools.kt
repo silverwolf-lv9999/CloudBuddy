@@ -21,27 +21,66 @@ internal object FileTools {
 
     fun all(): List<AgentTool> = listOf(ReadFile, WriteFile, AppendFile, EditFile, MultiEdit)
 
-    /** 单次 payload 分块大小（base64 字符数），留足余量给 128KB 的参数上限 */
-    private const val CHUNK = 60_000
+    /** 单段 payload 的 base64 字符数。一次 exec 的命令长度必须远低于 128KB。 */
+    internal const val CHUNK = 60_000
+
+    /** Linux 单个 argv 字符串的上限（MAX_ARG_STRLEN = 32 页）。超过就是 E2BIG。 */
+    internal const val MAX_ARG_STRLEN = 128 * 1024
 
     /**
-     * 把一段文本放进临时文件，再让 python 脚本去读它。
+     * 把 base64 切成若干条「写临时文件」的命令，一条一个 exec。
      *
-     * 返回一条完整命令：写临时文件 → 跑脚本（临时文件路径是 argv[1]）→ 删掉。
+     * 抽成纯函数是为了能单测：这个 bug（把所有段拼回一条命令）不写测试就会再犯一次，
+     * 而且只在模型写大文件时才暴露。
      */
-    fun pyWithPayload(script: String, payload: String, vararg args: String): String {
+    internal fun payloadCommands(b64: String, tmp: String): List<String> {
+        val q = ShellQuote.quote(tmp)
+        val chunks = if (b64.isEmpty()) listOf("") else b64.chunked(CHUNK)
+        return chunks.mapIndexed { i, chunk ->
+            "printf %s ${ShellQuote.quote(chunk)} ${if (i == 0) ">" else ">>"} $q"
+        }
+    }
+
+    /**
+     * 把 payload 交给沙箱里的 python 脚本处理。
+     *
+     * 为什么是**多次** exec：`/bin/sh -c <整条命令>` 里，整条命令是**一个** argv 字符串，
+     * Linux 对单参数上限是 128KB（MAX_ARG_STRLEN）。把内容 base64 塞进命令行，
+     * 原文超过约 90KB 就会 `Argument list too long`——而那正是模型写大文件的时候。
+     * 早先按 60KB 切块但仍拼在同一条命令里，总长没变，等于没切。
+     * 现在每段独占一次请求，单条命令始终只有 60KB 出头。
+     *
+     * 临时文件名带随机后缀：每次 exec 都是新进程，`$$` 各不相同，不能拿它当文件名。
+     */
+    suspend fun runWithPayload(
+        ctx: ToolContext,
+        script: String,
+        payload: String,
+        vararg args: String,
+        tool: String,
+        detail: String,
+    ): ToolResult {
+        val tmp = "/tmp/.cb_payload_" +
+            java.util.UUID.randomUUID().toString().replace("-", "").take(10)
+        val q = ShellQuote.quote(tmp)
         val b64 = Base64.getEncoder().encodeToString(payload.toByteArray(Charsets.UTF_8))
+        val cmds = payloadCommands(b64, tmp)
+        cmds.forEachIndexed { i, cmd ->
+            val r = ctx.execute(cmd, log = false)
+            if (r.error != null || (r.exitCode != null && r.exitCode != 0)) {
+                ctx.execute("rm -f $q", log = false)
+                return ToolResult.fail(
+                    "写入沙箱临时文件失败（第 ${i + 1}/${cmds.size} 段，" +
+                        "共 ${payload.length} 字）：${r.error ?: "exit ${r.exitCode}"}"
+                )
+            }
+        }
         val scriptB64 = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_8))
         val quotedArgs = args.joinToString(" ") { ShellQuote.quote(it) }
-        return buildString {
-            append("cd ").append(ShellQuote.quote(ToolContext.WORKDIR)).append(" && ")
-            append("tmp=/tmp/.cb_payload.$$; : > \"\$tmp\"; ")
-            b64.chunked(CHUNK).forEach { chunk ->
-                append("printf %s ").append(ShellQuote.quote(chunk)).append(" >> \"\$tmp\"; ")
-            }
-            append("echo ").append(ShellQuote.quote(scriptB64)).append(" | base64 -d | python3 - \"\$tmp\" ")
-            append(quotedArgs).append("; rc=\$?; rm -f \"\$tmp\"; exit \$rc")
-        }
+        val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && ${ShellTools.pyCheck()}" +
+            "echo ${ShellQuote.quote(scriptB64)} | base64 -d | python3 - $q $quotedArgs; " +
+            "rc=\$?; rm -f $q; exit \$rc"
+        return ctx.runToolResult(tool, detail, cmd)
     }
 
     // ---------------- read_file ----------------
@@ -101,7 +140,7 @@ internal object FileTools {
             val offset = (args.intOf("offset") ?: 1).coerceAtLeast(1)
             val maxChars = (args.intOf("maxChars") ?: 20_000).coerceIn(1, 200_000)
             val cmd = ShellTools.pyCommand(SCRIPT, path, offset.toString(), maxChars.toString())
-            return ToolResult(true, ctx.runTool(name, path, cmd))
+            return ctx.runToolResult(name, path, cmd)
         }
 
         override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
@@ -141,8 +180,8 @@ internal object FileTools {
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
             val path = args.strOf("path") ?: return ToolResult.fail("缺少 path 参数")
             val content = args.rawStrOf("content") ?: return ToolResult.fail("缺少 content 参数")
-            val cmd = pyWithPayload(SCRIPT, content, path)
-            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+            val r = runWithPayload(ctx, SCRIPT, content, path, tool = name, detail = path)
+            return r.copy(artifact = if (r.ok) path else "")
         }
 
         override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
@@ -182,8 +221,8 @@ internal object FileTools {
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
             val path = args.strOf("path") ?: return ToolResult.fail("缺少 path 参数")
             val content = args.rawStrOf("content") ?: return ToolResult.fail("缺少 content 参数")
-            val cmd = pyWithPayload(SCRIPT, content, path)
-            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+            val r = runWithPayload(ctx, SCRIPT, content, path, tool = name, detail = path)
+            return r.copy(artifact = if (r.ok) path else "")
         }
 
         override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
@@ -256,8 +295,8 @@ internal object FileTools {
                 append("\"all\":").append(if (replaceAll) "true" else "false")
                 append("}")
             }
-            val cmd = pyWithPayload(SCRIPT, payload)
-            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+            val r = runWithPayload(ctx, SCRIPT, payload, tool = name, detail = path)
+            return r.copy(artifact = if (r.ok) path else "")
         }
 
         override fun summarize(args: JsonObject) = args.strOf("path").orEmpty()
@@ -337,8 +376,8 @@ internal object FileTools {
                 }
                 append("]}")
             }
-            val cmd = pyWithPayload(SCRIPT, payload)
-            return ToolResult(true, ctx.runTool(name, path, cmd), artifact = path)
+            val r = runWithPayload(ctx, SCRIPT, payload, tool = name, detail = path)
+            return r.copy(artifact = if (r.ok) path else "")
         }
 
         override fun summarize(args: JsonObject) =
