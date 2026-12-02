@@ -132,6 +132,7 @@ class SandboxExec(
             }
         }
 
+        var truncated = false
         try {
             val frames: List<ByteArray> = call.execute().use { response ->
                 if (!response.isSuccessful) {
@@ -144,7 +145,19 @@ class SandboxExec(
                 val source = response.body?.source()
                 if (onChunk == null || source == null) {
                     // 一次性读完：工具调用是高频路径，多一层增量解析没收益。
-                    return@use ConnectFrame.decodeAll(response.body?.bytes() ?: ByteArray(0))
+                    // 但**必须设上限**：`cat` 一个几百 MB 的日志会把整个响应读进内存，
+                    // App 直接被 OOM 掉。读满上限就停，剩下的交给帧解析器的截断容错。
+                    if (source == null) return@use emptyList<ByteArray>()
+                    val buf = okio.Buffer()
+                    var total = 0L
+                    while (total < MAX_BODY_BYTES) {
+                        // 每轮最多 64KB：Buffer 按需增长，不会先占满 16MB
+                        val n = source.read(buf, minOf(64L * 1024, MAX_BODY_BYTES - total))
+                        if (n == -1L) break
+                        total += n
+                    }
+                    if (total >= MAX_BODY_BYTES) truncated = true
+                    return@use ConnectFrame.decodeAll(buf.readByteArray())
                 }
                 // 流式路径：边读边回调，命令没跑完就能看到输出。
                 // 帧仍然全部攒下来，结尾走同一套 merge，退出码/错误语义保持一致。
@@ -162,7 +175,11 @@ class SandboxExec(
                 }
                 acc
             }
-            Attempt(ProcessOutput.merge(frames), false)
+            val merged = ProcessOutput.merge(frames)
+            Attempt(
+                if (truncated) merged.copy(stdout = merged.stdout + TRUNC_NOTE) else merged,
+                false,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: java.io.InterruptedIOException) {
@@ -178,6 +195,18 @@ class SandboxExec(
 
     /** 单帧载荷上限。超过它只可能是帧头读错位，继续读下去会产出垃圾。 */
     private val MAX_FRAME_BYTES = 8 * 1024 * 1024
+
+    /**
+     * 一次执行最多接收多少字节的响应。
+     *
+     * 不设上限的话，`cat` 一个几百 MB 的日志会把整个响应读进内存，App 直接 OOM——
+     * 在云端沙箱里这只是一条普通命令，不像设备端还受存储和权限限制。
+     * 16MB 足够装下任何正常的工具输出（截断到 10 万字才回给模型），超出就丢弃。
+     */
+    private val MAX_BODY_BYTES: Long = 16L * 1024 * 1024
+
+    private val TRUNC_NOTE =
+        "\n\n[输出超过 16MB，后面的没有接收。要看具体部分就用 head / sed -n / grep 缩小范围再看]"
 
     /**
      * 读流时的容错：流被网关掐断是常态，已收到的输出仍然有用，

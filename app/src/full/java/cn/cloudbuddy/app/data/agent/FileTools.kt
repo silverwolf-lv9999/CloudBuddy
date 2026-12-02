@@ -78,7 +78,7 @@ internal object FileTools {
         val scriptB64 = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_8))
         val quotedArgs = args.joinToString(" ") { ShellQuote.quote(it) }
         val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && ${ShellTools.pyCheck()}" +
-            "echo ${ShellQuote.quote(scriptB64)} | base64 -d | python3 - $q $quotedArgs; " +
+            "printf %s ${ShellQuote.quote(scriptB64)} | base64 -d | ${ShellTools.PY_ENV}python3 - $q $quotedArgs; " +
             "rc=\$?; rm -f $q; exit \$rc"
         return ctx.runToolResult(tool, detail, cmd)
     }
@@ -103,35 +103,61 @@ internal object FileTools {
         )
 
         private val SCRIPT = """
-            import sys, io
+            import sys, io, os
             path = sys.argv[1]
             start = int(sys.argv[2]) if len(sys.argv) > 2 else 1
             maxchars = int(sys.argv[3]) if len(sys.argv) > 3 else 20000
             try:
-                with io.open(path, 'r', encoding='utf-8', errors='replace') as f:
-                    lines = f.readlines()
+                size = os.path.getsize(path)
             except FileNotFoundError:
                 print("ERROR: 文件不存在: " + path); sys.exit(1)
+            except Exception as e:
+                print("ERROR: 读取失败: " + str(e)); sys.exit(1)
+            # 整篇扫描超过这个尺寸就拒绝：沙箱内存有限，硬读会把 python 打成 MemoryError，
+            # 而模型拿到的是「读取失败」四个字，完全不知道是文件太大。
+            if size > 200 * 1024 * 1024:
+                print("ERROR: 文件 %.0f MB，太大不适合整篇读。先用 grep 定位行号，再用 offset 读那一段" % (size / 1048576.0))
+                sys.exit(3)
+            try:
+                f = io.open(path, 'r', encoding='utf-8', errors='replace')
             except IsADirectoryError:
                 print("ERROR: 这是目录，用 list_dir 或 tree 查看: " + path); sys.exit(1)
             except Exception as e:
                 print("ERROR: 读取失败: " + str(e)); sys.exit(1)
-            total = len(lines)
-            i = max(0, start - 1)
-            out = []
+            # 逐行迭代而不是 readlines()：后者会把整个文件读进内存。
+            # 这里只留需要的那一段，其余行只计数，内存占用与文件大小无关。
+            total = 0
             used = 0
-            while i < total and used < maxchars:
-                out.append(lines[i]); used += len(lines[i]); i += 1
+            out = []
+            try:
+                with f:
+                    for line in f:
+                        total += 1
+                        if total < start:
+                            continue
+                        if used < maxchars:
+                            out.append(line)
+                            used += len(line)
+            except Exception as e:
+                print("ERROR: 读取失败: " + str(e)); sys.exit(1)
+            body = ''.join(out)
             first = max(1, start)
-            print("[%s] 返回第 %d-%d 行（共 %d 行，%d 字）" % (path, first, i, total, used))
-            if not out:
+            last = min(total, start - 1 + len(out))
+            # 起始行越界时别说「返回第 500-100 行」（起始大于结束），那读起来像 bug
+            if total == 0:
+                print("[%s] 文件是空的（0 字节内容）" % path); sys.exit(0)
+            if start > total:
+                print("[%s] 共 %d 行，offset=%d 已超出文件末尾，没有内容可读" % (path, total, start))
+                sys.exit(0)
+            print("[%s] 返回第 %d-%d 行（共 %d 行，%d 字）" % (path, first, last, total, used))
+            if not body:
                 print("（已到文件末尾，没有更多内容）")
             else:
-                sys.stdout.write(''.join(out))
-                if not ''.join(out).endswith("\n"):
+                sys.stdout.write(body)
+                if not body.endswith("\n"):
                     sys.stdout.write("\n")
-            if i < total:
-                print("…（后面还有 %d 行，用 offset=%d 继续读）" % (total - i, i + 1))
+            if last < total:
+                print("…（后面还有 %d 行，用 offset=%d 继续读）" % (total - last, last + 1))
         """.trimIndent()
 
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
@@ -344,13 +370,15 @@ internal object FileTools {
                 old, new = e.get('oldText', ''), e.get('newText', '')
                 allflag = bool(e.get('replaceAll', False))
                 if old == "":
-                    print("ERROR: 第 %d 条 oldText 为空（前 %d 条已生效，文件已改动）" % (idx, done)); sys.exit(1)
+                    print("ERROR: 第 %d 条 oldText 为空（整批未生效，文件一个字都没改）" % idx); sys.exit(1)
                 n = src.count(old)
                 if n == 0:
-                    print("ERROR: 第 %d 条在文件中找不到 oldText（前 %d 条已生效）。"
-                          "先 read_file 确认原文" % (idx, done)); sys.exit(2)
+                    # 整批要么全成功、要么全不写回，所以这里必须说「文件没改」。
+                    # 写成「前几条已生效」会让模型去对照一个根本没变的文件。
+                    print("ERROR: 第 %d 条在文件中找不到 oldText（整批未生效，文件一个字都没改）。"
+                          "先 read_file 确认原文" % idx); sys.exit(2)
                 if n > 1 and not allflag:
-                    print("ERROR: 第 %d 条 oldText 出现 %d 次，不唯一" % (idx, n)); sys.exit(3)
+                    print("ERROR: 第 %d 条 oldText 出现 %d 次，不唯一（整批未生效，文件一个字都没改）" % (idx, n)); sys.exit(3)
                 src = src.replace(old, new) if allflag else src.replace(old, new, 1)
                 done += 1
             with io.open(path, 'w', encoding='utf-8', newline='') as f:

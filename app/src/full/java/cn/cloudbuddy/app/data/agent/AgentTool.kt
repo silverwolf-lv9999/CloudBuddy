@@ -44,6 +44,13 @@ data class ToolResult(
     val content: String,
     val artifact: String = "",
     val images: List<String> = emptyList(),
+    /**
+     * 命令的退出码，null 表示协议层没给。
+     *
+     * 工具需要它区分「没结果」和「出错」：`grep` 退出 1 是没匹配（正常），
+     * 2 才是正则写错。只靠 [ok] 一位表达不了这个差别。
+     */
+    val exitCode: Int? = null,
 ) {
     companion object {
         fun ok(text: String, artifact: String = "") = ToolResult(true, text, artifact)
@@ -136,7 +143,7 @@ class ToolContext(
         // code 为 null 表示协议层没给退出码（老版本 envd / 帧缺失），
         // 这种情况不能判失败：命令很可能已经跑完了，只是回执不全。
         val ok = r.error == null && (code == null || code in okCodes)
-        return ToolResult(ok, format(r))
+        return ToolResult(ok, format(r), exitCode = code)
     }
 
     /** 只要文本、不关心成败的旧调用点。 */
@@ -201,7 +208,7 @@ class ToolContext(
                 append("\n\n…〔中间 ").append(omitted).append(" 字已省略〕…\n")
                 append("要看被省略的部分，别重复执行原操作：\n")
                 append("- 缩小范围：给 grep 加 path / glob，或给 run_shell 加 head / sed -n '起,止p'\n")
-                append("- 按位置读：read_file 传 offset 与 max_chars\n\n")
+                append("- 按位置读：read_file 传 offset 与 maxChars\n\n")
                 append(tail)
             }
         }
@@ -260,7 +267,9 @@ object Schema {
         if (required.isNotEmpty()) {
             putJsonArray("required") { required.forEach { add(it) } }
         }
-        put("additionalProperties", false)
+        // 刻意不写 additionalProperties=false：那是本地推理工具的写法，
+        // 我们走各家的 OpenAI 兼容端点，其中一部分会把严格校验一路透传，
+        // 模型多带一个字段就整轮 400。工具自己只读需要的键，多余参数无害。
     }
 
     fun str(desc: String, enum: List<String>? = null): JsonObject = buildJsonObject {

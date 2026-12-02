@@ -30,12 +30,26 @@ internal object ShellTools {
         """command -v python3 >/dev/null 2>&1 || { echo "[环境] 沙箱里没有 python3，" """ +
             """"这个工具依赖它，请改用 run_shell 完成同样的操作"; exit 127; }; """
 
-    /** 把 python 脚本 + 参数拼成一条命令（脚本走 base64，参数走单引号转义）。 */
+    /**
+     * 强制 python 的 stdin/stdout 走 UTF-8。
+     *
+     * 脚本本身按 UTF-8 传进去没问题（PEP 3120 默认就是），但**输出**的编码看 locale：
+     * 云镜像若把 LANG 设成 C/POSIX，中文报错信息会撞 UnicodeEncodeError，
+     * 模型看到的是编码异常，而不是「文件不存在」。
+     */
+    const val PY_ENV = "PYTHONIOENCODING=utf-8 PYTHONUTF8=1 "
+
+    /**
+     * 把 python 脚本 + 参数拼成一条命令（脚本走 base64，参数走单引号转义）。
+     *
+     * 用 `printf %s` 而不是 `echo`：dash 的 echo 会解释反斜杠（实测 `echo "a\tb"` 出真制表符），
+     * base64 里虽然没有反斜杠，但没理由留一个「取决于内容」的隐患。
+     */
     fun pyCommand(script: String, vararg args: String): String {
         val b64 = Base64.getEncoder().encodeToString(script.toByteArray(Charsets.UTF_8))
         val quoted = args.joinToString(" ") { ShellQuote.quote(it) }
         return "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && $PY_CHECK" +
-            "echo ${ShellQuote.quote(b64)} | base64 -d | python3 - $quoted"
+            "printf %s ${ShellQuote.quote(b64)} | base64 -d | $PY_ENV python3 - $quoted"
     }
 
     /** 同 [PY_CHECK]，供 FileTools 的 payload 路径复用（同一句自检文字） */
@@ -106,29 +120,20 @@ internal object ShellTools {
             val pattern = strOf(args, "pattern")
                 ?: return ToolResult.fail("缺少 pattern 参数")
             val dir = strOf(args, "path") ?: ToolContext.WORKDIR
-            val glob = strOf(args, "glob")
-            val context = (args.intOf("context") ?: 0).coerceIn(0, 10)
-            val filesOnly = args.boolOf("filesOnly")
-            val exclude = SKIP_DIRS.joinToString(" ") { "--exclude-dir=" + ShellQuote.quote(it) }
-            val include = glob?.let { "--include=" + ShellQuote.quote(it) } ?: ""
-            // -E 是必须的：模型给正则时几乎总是按 ERE 写（`a|b`、`(x)+`）。
-            // grep 默认是 BRE，那样写不报错、只是静默搜不到——最坏的一种失败，
-            // 模型会得出「这个符号在项目里不存在」的错误结论。
-            val mode = when {
-                filesOnly -> "-rlE"
-                context > 0 -> "-rnIE -C $context"
-                else -> "-rnIE"
-            }
-            val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && " +
-                "grep $mode $exclude $include -- ${ShellQuote.quote(pattern)} ${ShellQuote.quote(dir)} 2>&1 | head -300"
-            // 退出码 1 = 没有匹配，这是正常结果不是失败；2 才是正则或路径出错。
+            val cmd = grepCommand(
+                pattern = pattern,
+                dir = dir,
+                glob = strOf(args, "glob"),
+                context = (args.intOf("context") ?: 0).coerceIn(0, 10),
+                filesOnly = args.boolOf("filesOnly"),
+            )
+            // 退出码 1 = 没有匹配，那是正常结果；2 才是正则写错或路径不存在。
             val r = ctx.runToolResult(name, pattern.take(40), cmd, okCodes = setOf(0, 1))
-            val text = if (r.ok && r.content.none { it.isLetterOrDigit() }) {
-                "（没有匹配「$pattern」的内容）"
+            return if (r.exitCode == 1) {
+                r.copy(content = "（没有匹配「$pattern」的内容：换个 pattern，或确认 path / glob 对不对）")
             } else {
-                r.content
+                r
             }
-            return r.copy(content = text)
         }
 
         override fun summarize(args: JsonObject) =
@@ -156,11 +161,7 @@ internal object ShellTools {
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
             val glob = strOf(args, "glob") ?: return ToolResult.fail("缺少 glob 参数，例如 *.kt")
             val dir = strOf(args, "path") ?: ToolContext.WORKDIR
-            val prune = SKIP_DIRS.joinToString(" ") { "-name " + ShellQuote.quote(it) + " -o" }
-            val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && " +
-                "find ${ShellQuote.quote(dir)} \\( $prune -name .DS_Store \\) -prune -o " +
-                "-type f -name ${ShellQuote.quote(glob)} -print 2>/dev/null | head -200"
-            return ctx.runToolResult(name, glob, cmd)
+            return ctx.runToolResult(name, glob, findCommand(glob, dir))
         }
 
         override fun summarize(args: JsonObject) = strOf(args, "glob").orEmpty()
@@ -181,8 +182,7 @@ internal object ShellTools {
 
         override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
             val dir = strOf(args, "path") ?: ToolContext.WORKDIR
-            val cmd = "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && ls -la -- ${ShellQuote.quote(dir)} 2>&1 | head -200"
-            return ctx.runToolResult(name, dir, cmd)
+            return ctx.runToolResult(name, dir, listCommand(dir))
         }
 
         override fun summarize(args: JsonObject) = strOf(args, "path").orEmpty()
@@ -209,7 +209,9 @@ internal object ShellTools {
             import os, sys
             root = sys.argv[1] if len(sys.argv) > 1 else "."
             depth = int(sys.argv[2]) if len(sys.argv) > 2 else 2
-            skip = set(${SKIP_DIRS.joinToString(", ") { "\"$it\"" }})
+            # set([...]) 而不是 set(a, b, ...)：后者只接受一个可迭代参数，
+            # 展开成 set(".git", "node_modules", …) 会直接 TypeError，整个工具报错。
+            skip = set([${SKIP_DIRS.joinToString(", ") { "\"$it\"" }}])
             budget = 400
             printed = 0
             def walk(d, prefix, level):
@@ -245,6 +247,70 @@ internal object ShellTools {
 
         override fun summarize(args: JsonObject) = strOf(args, "path").orEmpty()
     }
+
+    /**
+     * 把「输出可能很多、且退出码有意义」的命令包一层。
+     *
+     * 为什么不能直接 `cmd | head`：管道的退出码取最后一个命令的，而 `head` 恒为 0。
+     * 实测 `grep -E "[" /dev/null | head -5` 的退出码是 0，不加管道才是 2。
+     * 于是 grep / find / ls 的失败被整个吞掉，工具永远显示成功，
+     * 模型也就永远不知道自己的正则写错了。
+     *
+     * 所以改成：先落临时文件 → 记下 rc → head 出前几行 → 删文件 → `exit rc`。
+     */
+    private fun withTemp(tag: String, lines: Int, redirect: String, build: () -> String): String {
+        val o = "/tmp/.cb_${tag}_\$\$"
+        return "cd ${ShellQuote.quote(ToolContext.WORKDIR)} && o=$o; " +
+            "${build()} > \"\$o\" $redirect; rc=\$?; " +
+            "head -$lines \"\$o\"; rm -f \"\$o\"; exit \$rc"
+    }
+
+    /**
+     * 拼 grep 命令。
+     *
+     * 抽成纯函数是为了能单测：这条命令里同时有转义、跳过目录、退出码传递，
+     * 任何一处拼错，在沙箱里都表现为「静默的空结果」，本地看不出来。
+     *
+     * `-E` 是必须的：模型给正则时几乎总按 ERE 写（`a|b`、`(x)+`）。grep 默认 BRE，
+     * 那样写不报错、只是搜不到——最坏的一种失败，模型会据此断定「这个符号不存在」。
+     */
+    internal fun grepCommand(
+        pattern: String,
+        dir: String,
+        glob: String?,
+        context: Int,
+        filesOnly: Boolean,
+    ): String {
+        val exclude = SKIP_DIRS.joinToString(" ") { "--exclude-dir=" + ShellQuote.quote(it) }
+        val include = glob?.let { "--include=" + ShellQuote.quote(it) } ?: ""
+        val mode = when {
+            filesOnly -> "-rlE"
+            context > 0 -> "-rnIE -C $context"
+            else -> "-rnIE"
+        }
+        // stderr 并进结果：正则写错时 grep 的报错必须让模型看到，否则它只会看到空结果
+        return withTemp("grep", 300, "2>&1") {
+            "grep $mode $exclude $include -- ${ShellQuote.quote(pattern)} ${ShellQuote.quote(dir)}"
+        }
+    }
+
+    /**
+     * 拼 find 命令。
+     *
+     * stderr 丢弃是有意的：越权读目录在沙箱里很常见，一堆 `Permission denied`
+     * 会把真正的结果埋掉。但退出码照旧带出来（路径不存在时是 1）。
+     */
+    internal fun findCommand(glob: String, dir: String): String {
+        val prune = SKIP_DIRS.joinToString(" ") { "-name " + ShellQuote.quote(it) + " -o" }
+        return withTemp("find", 200, "2>/dev/null") {
+            "find ${ShellQuote.quote(dir)} \\( $prune -name .DS_Store \\) -prune -o " +
+                "-type f -name ${ShellQuote.quote(glob)} -print"
+        }
+    }
+
+    /** 拼 list_dir 命令。目录不存在时 ls 退出 2，注释见 [withTemp]。 */
+    internal fun listCommand(dir: String): String =
+        withTemp("ls", 200, "2>&1") { "ls -la -- ${ShellQuote.quote(dir)}" }
 
     /** 参数取字符串：`strOf` 是 JsonObject 扩展，这里包一层让工具内部写法短一点。 */
     private fun strOf(args: JsonObject, key: String): String? = args.strOf(key)

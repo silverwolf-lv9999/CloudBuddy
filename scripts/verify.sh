@@ -119,6 +119,15 @@ for ed in "${EDITIONS[@]}"; do
   fi
 done
 
+# 沙箱里的 python 脚本是字符串嵌在 Kotlin 里的：编译器和单测都检查不到它们，
+# 但一个 `set(a, b)` 就让整个工具报错。交付前必须真跑一遍。
+if command -v python3 >/dev/null 2>&1; then
+  python3 scripts/smoke_agent_scripts.py || exit 1
+else
+  echo "==> 沙箱脚本冒烟"
+  echo "    没有 python3，跳过（本轮无法验证嵌入脚本）"
+fi
+
 echo "==> APK 体检"
 BT=$(ls -d "$SDK_ROOT"/build-tools/* 2>/dev/null | tail -1)
 [ -n "$BT" ] || { echo "找不到 build-tools"; exit 1; }
