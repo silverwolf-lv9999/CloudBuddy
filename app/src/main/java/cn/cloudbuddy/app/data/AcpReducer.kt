@@ -16,7 +16,6 @@ data class AcpSnapshot(
  * 单个工具输出最多留这么多字符：日志型工具（构建、装包）能吐几万字，
  * 全量落盘会让会话文件膨胀，而界面上也只是个可滚动的预览框。
  */
-private const val TOOL_DETAIL_LIMIT = 2000
 
 /**
  * 把 ACP 的 `session/update` 事件流归约成消息列表。

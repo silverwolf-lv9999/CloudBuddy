@@ -161,6 +161,34 @@ class SessionStore(
         return stored
     }
 
+    /**
+     * 一次改多条并只落一次盘。
+     *
+     * 用户点停止时，本轮可能留下好几条永远转圈的工具占位；逐条调 [update] 会把
+     * 整个会话的 JSON 重写好几遍（一个几十 KB 的文件写 N 次），批量只是为了这一点。
+     */
+    @Synchronized
+    fun updateAll(
+        conversationId: String,
+        messageIds: Collection<String>,
+        block: (StoredMessage) -> StoredMessage,
+    ): Int {
+        if (messageIds.isEmpty()) return 0
+        val list = loaded(conversationId)
+        var changed = 0
+        messageIds.forEach { id ->
+            val index = list.indexOfFirst { it.id == id }
+            if (index < 0) return@forEach
+            val updated = block(list[index])
+            if (updated != list[index]) {
+                list[index] = updated
+                changed++
+            }
+        }
+        if (changed > 0) persist(conversationId)
+        return changed
+    }
+
     /** 按 id 原地改一条（工具调用从「运行中」变「已完成」走这里）。 */
     @Synchronized
     fun update(

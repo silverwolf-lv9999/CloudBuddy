@@ -246,8 +246,14 @@ class BuddyRepository(val settings: AppSettings) {
     @Volatile
     private var pendingCustomJob: Job? = null
 
-    /** 每个会话当前那条 TOOL 占位消息的 id，用来把「运行中」改成「已完成」。 */
-    private val toolMsgIds = ConcurrentHashMap<String, String>()
+    /**
+     * 工具占位消息的 id，键是「会话｜配对号」。
+     *
+     * 早先键只有会话，等于假设「一个会话同时只有一条工具在跑」。并发工具、
+     * 或同一轮里连着调两个时，后一个的结束事件会把前一个标成已完成，
+     * 真正跑完的那条永远停在转圈上——界面上看就是「状态不对」。
+     */
+    private val toolCalls = ToolCallTracker()
 
     /**
      * 本地消息 id 的序号。
@@ -2439,10 +2445,38 @@ class BuddyRepository(val settings: AppSettings) {
      */
     private fun onToolProgress(convId: String, ev: SandboxToolEvent) {
         if (ev.running) {
-            toolMsgIds[convId] =
-                pushLocal(convId, ChatRole.TOOL, ev.tool + " · " + ev.detail, ToolState.RUNNING)
+            val msgId = pushLocal(
+                convId,
+                ChatRole.TOOL,
+                ToolLabels.label(ev.tool, ev.detail),
+                ToolState.RUNNING,
+            )
+            toolCalls.begin(convId, ev.callId, msgId)
         } else {
-            finishToolPlaceholder(convId, if (ev.failed) ToolState.FAILED else ToolState.DONE)
+            finishToolCall(convId, ev.callId, if (ev.failed) ToolState.FAILED else ToolState.DONE, ev.output)
+        }
+    }
+
+    /**
+     * 收尾一条工具占位：改状态，并把输出正文挂上去（界面点开工具行看到的就是它）。
+     *
+     * 输出与云端会话一个口径：截到 [TOOL_DETAIL_LIMIT]，超出的部分不落盘——
+     * 目的是「看一眼刚才跑了什么」，不是当日志文件用。
+     */
+    private fun finishToolCall(convId: String, callId: String, state: ToolState, output: String) {
+        val msgId = toolCalls.end(convId, callId) ?: return
+        val detail = output.trim().take(TOOL_DETAIL_LIMIT)
+        applyIfActive(convId) {
+            copy(
+                messages = messages.map {
+                    if (it.id == msgId) it.copy(toolState = state, detail = detail) else it
+                }
+            )
+        }
+        runCatching {
+            settings.sessionStore.update(convId, msgId) {
+                it.copy(toolState = state, detail = detail)
+            }
         }
     }
 
@@ -2454,15 +2488,20 @@ class BuddyRepository(val settings: AppSettings) {
      */
     private fun finishToolPlaceholder(convId: String?, state: ToolState = ToolState.DONE) {
         val id = convId ?: return
-        val msgId = toolMsgIds.remove(id) ?: return
+        // 把这一轮**所有**还没收尾的占位都收掉：正常结束时工具事件自己会配对收尾，
+        // 但用户点停止、或整轮抛异常时，剩下的占位不会再有结束事件。
+        val ids = toolCalls.endAll(id)
+        if (ids.isEmpty()) return
         applyIfActive(id) {
             copy(
                 messages = messages.map {
-                    if (it.id == msgId) it.copy(toolState = state) else it
+                    if (it.id in ids) it.copy(toolState = state) else it
                 }
             )
         }
-        runCatching { settings.sessionStore.update(id, msgId) { it.copy(toolState = state) } }
+        runCatching {
+            settings.sessionStore.updateAll(id, ids) { it.copy(toolState = state) }
+        }
     }
 
     // ---------- 命令行窗口 ----------

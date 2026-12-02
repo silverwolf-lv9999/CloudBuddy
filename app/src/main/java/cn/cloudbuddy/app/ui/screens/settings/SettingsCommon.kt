@@ -24,8 +24,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -34,10 +37,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
 import cn.cloudbuddy.app.BuildConfig
 import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
@@ -195,15 +204,57 @@ internal fun SettingsEntryRow(
     }
 }
 
-/** 一行标题 + 副标题 + 一排可选项（用于「渲染多少轮」「超时多少秒」）。 */
+/**
+ * 一行标题 + 副标题 + 一排可选项（用于「渲染多少轮」「超时多少秒」）。
+ *
+ * [customRange] 非空时多给一个「自定义」项：固定档位总有不够用的时候，
+ * 而把每个数字都做成 chip 只会让这一行变成一条滚动条。当前值不在 [options] 里时，
+ * 那个 chip 直接显示成「自定义 37」，用户一眼知道现在是自己填的值。
+ */
 @Composable
 internal fun ChipSetting(
     title: String,
     subtitle: String,
     options: List<Pair<Int, String>>,
     selected: Int,
+    customRange: IntRange? = null,
     onSelect: (Int) -> Unit
-) = Chips(title, subtitle, options, selected, onSelect)
+) {
+    var editing by remember { mutableStateOf(false) }
+    var draft by remember { mutableStateOf("") }
+    Chips(
+        title = title,
+        subtitle = subtitle,
+        options = options,
+        selected = selected,
+        onSelect = onSelect,
+        extra = customRange?.let { range ->
+            {
+                val isCustom = options.none { it.first == selected }
+                Chip(
+                    label = if (isCustom) "自定义 $selected" else "自定义",
+                    active = isCustom,
+                    onClick = {
+                        draft = if (isCustom) selected.toString() else ""
+                        editing = true
+                    }
+                )
+                if (editing) {
+                    NumberInputDialog(
+                        title = title,
+                        initial = draft,
+                        range = range,
+                        onDismiss = { editing = false },
+                        onConfirm = {
+                            editing = false
+                            onSelect(it)
+                        }
+                    )
+                }
+            }
+        }
+    )
+}
 
 /** 字符串取值的同款选项行（折叠方式、主题这种非数值设置用）。 */
 @Composable
@@ -221,7 +272,9 @@ internal fun <T> Chips(
     subtitle: String,
     options: List<Pair<T, String>>,
     selected: T,
-    onSelect: (T) -> Unit
+    onSelect: (T) -> Unit,
+    /** 额外的一个 chip（「自定义」这类需要弹窗的项；放进来才能跟其余选项同排换行）。 */
+    extra: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
         Column {
@@ -232,24 +285,13 @@ internal fun <T> Chips(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
+        // 一排 chip 用 FlowRow 会更好，但这里选项最多五六个，一行放得下；
+        // 加「自定义」后若机型很窄会挤，改用可换行的 Column 反而更难看，先按行铺。
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEach { (value, label) ->
-                val active = selected == value
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (active) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.clickable { onSelect(value) }
-                ) {
-                    Text(
-                        label,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (active) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Chip(label = label, active = selected == value) { onSelect(value) }
             }
+            extra?.invoke()
         }
     }
 }
@@ -311,4 +353,71 @@ internal fun promptSummary(ui: AppUiState): String {
     if (all.isEmpty()) return "放编码规范、项目约定这类可复用的要求"
     val enabled = all.count { it.enabled }
     return "已启用 $enabled 条 · 共 ${all.size} 条"
+}
+
+/** 圆角小 chip，选项行与「自定义」共用同一套外观。 */
+@Composable
+internal fun Chip(label: String, active: Boolean, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = if (active) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Text(
+            label,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * 填一个数字的弹窗（自定义轮数 / 秒数用）。
+ *
+ * 输入不合规时确认键置灰而不是「点了没反应」：用户填了 5000 却点不动按钮，
+ * 只会以为界面卡了。提示里写清合法区间，一次填对。
+ */
+@Composable
+internal fun NumberInputDialog(
+    title: String,
+    initial: String,
+    range: IntRange,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    var text by remember { mutableStateOf(initial) }
+    val value = text.trim().toIntOrNull()
+    val valid = value != null && value in range
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { input -> text = input.filter { it.isDigit() }.take(4) },
+                    singleLine = true,
+                    label = { Text("数值（${range.first}–${range.last}）") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                )
+                if (text.isNotBlank() && !valid) {
+                    Text(
+                        "请填 ${range.first} 到 ${range.last} 之间的整数",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = valid,
+                onClick = { value?.let(onConfirm) }
+            ) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }

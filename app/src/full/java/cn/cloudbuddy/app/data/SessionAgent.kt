@@ -64,6 +64,9 @@ class SessionAgent(
     /** 本轮执行过的工具摘要，供 [onToolEvent] 之外的持久化使用。 */
     private val toolNotes = ArrayList<String>()
 
+    /** 工具调用的配对号自增源：界面靠它把「结束」对到正确的那个「开始」上。 */
+    private var toolCallSeq = 0
+
     /** 懒建的流式客户端（ktor HttpClient 连接池跨轮复用）。 */
     private val llm = LazyClient()
 
@@ -321,15 +324,27 @@ class SessionAgent(
             // 走到这里就要真的碰沙箱了：这一位置 true 之后，本轮失败不再自动重试
             // （重跑会把写文件、删文件这类副作用做第二次）。
             sandboxTouched = true
-            onToolEvent(SandboxToolEvent(tool.name, summary.ifBlank { tool.name }, true))
+            val callId = "t" + (++toolCallSeq)
+            onToolEvent(
+                SandboxToolEvent(tool.name, summary.ifBlank { tool.name }, true, callId = callId)
+            )
             val startedAt = System.currentTimeMillis()
             val result = runCatching { tool.execute(args, ctx) }
                 .getOrElse { t ->
                     if (t is CancellationException) throw t
                     ToolResult.fail("执行异常：${t.javaClass.simpleName}: ${t.message}")
                 }
+            // 结束事件要带上输出正文：界面点开工具行时显示的就是它。
+            // 云端会话从 ACP 的 content 里拿，本机这边只能由这里带出去。
             onToolEvent(
-                SandboxToolEvent(tool.name, summary.ifBlank { tool.name }, false, failed = !result.ok)
+                SandboxToolEvent(
+                    tool.name,
+                    summary.ifBlank { tool.name },
+                    false,
+                    failed = !result.ok,
+                    callId = callId,
+                    output = result.content,
+                )
             )
             val record = ToolCallRecord(
                 id = call.id,
@@ -359,8 +374,13 @@ class SessionAgent(
      * 而这些恰恰是最需要被看见的失败——模型正在编一个不存在的工具名。
      */
     private fun reportToolCall(name: String, detail: String, failed: Boolean) {
-        runCatching { onToolEvent(SandboxToolEvent(name, detail, true)) }
-        runCatching { onToolEvent(SandboxToolEvent(name, detail, false, failed = failed)) }
+        val callId = "t" + (++toolCallSeq)
+        runCatching { onToolEvent(SandboxToolEvent(name, detail, true, callId = callId)) }
+        runCatching {
+            onToolEvent(
+                SandboxToolEvent(name, detail, false, failed = failed, callId = callId, output = detail)
+            )
+        }
     }
 
     /** 把多行输出压成一行，用在摘要里 */

@@ -769,9 +769,11 @@ internal fun AppearanceSettingsPage(ui: AppUiState, repo: BuddyRepository, onBac
                     Divider()
                     ChipSetting(
                         title = "一次渲染多少轮对话",
-                        subtitle = "只渲染最近若干轮，更早的往上翻再加载；长对话打开更快",
+                        subtitle = "只渲染最近若干轮，更早的往上翻再加载；长对话打开更快。固定档位不够用时可以填自定义值",
                         options = listOf(10 to "10 轮", 20 to "20 轮", 50 to "50 轮", 0 to "全部"),
-                        selected = historyTurns
+                        selected = historyTurns,
+                        // 0 已经表示「全部」，自定义就从 1 起；上限与 AppSettings 的 coerce 保持一致
+                        customRange = 1..1000
                     ) {
                         historyTurns = it
                         repo.settings.historyTurns = it
