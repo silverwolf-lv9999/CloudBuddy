@@ -165,11 +165,17 @@ fun ChatScreen(
     // 长会话按「轮」开窗：先把尾部窗口裁出来再投影，避免一次铺开几千条消息。
     val pageTurns = repo.settings.historyTurns
     var extraTurns by remember(ui.activeId) { mutableStateOf(0) }
-    val window = remember(ui.messages, pageTurns, extraTurns) {
+    // 这一轮还没结束（云端在跑 / 正等用户回答）时，它的最后一段正文只是过程叙述，
+    // 不能当最终回答——否则「我先查一下：」下面会挂出分隔线和「复制全部」，
+    // 把一条回答从中间切断。状态变化要重算投影，所以它得进 remember 的 key：
+    // 云端报完成时消息本身不变，只有这个状态变。
+    val turnRunning = ui.state == TurnState.RUNNING || ui.state == TurnState.WAITING
+    val window = remember(ui.messages, pageTurns, extraTurns, turnRunning) {
         windowTimeline(
             messages = ui.messages,
             turns = if (pageTurns <= 0) 0 else pageTurns + extraTurns,
-            mode = ui.foldMode
+            mode = ui.foldMode,
+            lastTurnRunning = turnRunning
         )
     }
     val timeline = window.items

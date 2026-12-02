@@ -61,31 +61,58 @@ sealed interface ChatItem {
  * 5. 一轮里连续的思考 / 工具调用合成一个 [ChatItem.Steps]；
  * 6. 助手正文一律独立显示，包括任务过程中陆续输出的段落——这正是两种模式的差别。
  */
-fun projectTimeline(messages: List<ChatMessage>, mode: FoldMode = FoldMode.WHOLE): List<ChatItem> {
+fun projectTimeline(
+    messages: List<ChatMessage>,
+    mode: FoldMode = FoldMode.WHOLE,
+    /**
+     * 最后一轮是否还在进行中（云端在跑 / 等用户回答）。
+     *
+     * 进行中的这一轮**没有最终回答**：它的最后一条正文只是过程叙述，
+     * 后面还会接工具调用。标成最终回答的话，一条「我先查一下代码：」下面会挂出
+     * 分隔线和「复制全部」，把这条回答从中间切断，复制到的也是半截话。
+     */
+    lastTurnRunning: Boolean = false,
+): List<ChatItem> {
     if (messages.isEmpty()) return emptyList()
     val items = mutableListOf<ChatItem>()
     // 空白助手消息（流式刚起头的那一帧、或云端补的空分片）不占位，也不进步骤组。
     val visible = messages.filterNot { it.role == ChatRole.ASSISTANT && it.text.isBlank() }
-    for ((_, turnMessages) in visible.groupBy { it.turn }) {
+    val groups = visible.groupBy { it.turn }
+    val lastTurn = groups.keys.lastOrNull()
+    for ((turn, turnMessages) in groups) {
+        val finished = !(lastTurnRunning && turn == lastTurn)
         when (mode) {
-            FoldMode.WHOLE -> projectWholeTurn(turnMessages, items)
-            FoldMode.BODY -> projectBodyPreservingTurn(turnMessages, items)
+            FoldMode.WHOLE -> projectWholeTurn(turnMessages, items, finished)
+            FoldMode.BODY -> projectBodyPreservingTurn(turnMessages, items, finished)
         }
     }
     return items
 }
 
-private fun projectWholeTurn(turnMessages: List<ChatMessage>, items: MutableList<ChatItem>) {
-    val finalIndex = turnMessages.indexOfLast { it.isFinalAnswer() }
+private fun projectWholeTurn(
+    turnMessages: List<ChatMessage>,
+    items: MutableList<ChatItem>,
+    finished: Boolean,
+) {
+    // 「露出的正文」和「最终回答」是两件事，必须分开算：
+    // 前者决定哪一段不折进组里（否则正文会被藏进折叠条），
+    // 后者决定要不要挂底部操作区。进行中的那一轮只满足前者。
+    val footerIndex = finalAnswerIndex(turnMessages, finished)
+    val displayIndex = if (footerIndex >= 0) {
+        footerIndex
+    } else {
+        turnMessages.indexOfLast { it.isAnswerText() }
+    }
     var stepsEmitted = false
     turnMessages.forEachIndexed { index, message ->
         when {
             message.role == ChatRole.USER -> items += ChatItem.Single(message)
-            index == finalIndex -> items += ChatItem.Single(message, finalAnswer = true)
+            index == displayIndex ->
+                items += ChatItem.Single(message, finalAnswer = index == footerIndex)
             stepsEmitted -> Unit
             else -> {
                 val steps = turnMessages.filterIndexed { i, m ->
-                    i != finalIndex && m.role != ChatRole.USER
+                    i != displayIndex && m.role != ChatRole.USER
                 }
                 items += ChatItem.Steps(message.turn, steps)
                 stepsEmitted = true
@@ -94,10 +121,14 @@ private fun projectWholeTurn(turnMessages: List<ChatMessage>, items: MutableList
     }
 }
 
-private fun projectBodyPreservingTurn(turnMessages: List<ChatMessage>, items: MutableList<ChatItem>) {
+private fun projectBodyPreservingTurn(
+    turnMessages: List<ChatMessage>,
+    items: MutableList<ChatItem>,
+    finished: Boolean,
+) {
     // 这一轮的最后一段正文才是「最终回答」：底部操作区只给它，中间段落照常显示
     // 但不挂分隔线与复制入口，否则一条回答被切成好几截。
-    val finalIndex = turnMessages.indexOfLast { it.isFinalAnswer() }
+    val finalIndex = finalAnswerIndex(turnMessages, finished)
     var buffer = mutableListOf<ChatMessage>()
     var ordinal = 0
     fun flush() {
@@ -118,9 +149,28 @@ private fun projectBodyPreservingTurn(turnMessages: List<ChatMessage>, items: Mu
     flush()
 }
 
-/** 这一轮的回答是否已经落地：助手输出且正文非空。流式中的那条也算，用户要看着它长出来。 */
-private fun ChatMessage.isFinalAnswer(): Boolean =
-    role == ChatRole.ASSISTANT && text.isNotBlank()
+/** 这是一段要露出来的正文（不是失败留痕）。流式中的也算，用户要看着它长出来。 */
+private fun ChatMessage.isAnswerText(): Boolean =
+    role == ChatRole.ASSISTANT && text.isNotBlank() && !failed
+
+/**
+ * 这一轮里哪一条才是「最终回答」，没有则返回 -1。
+ *
+ * 三个条件缺一不可：
+ * 1. **这一轮已经结束**——进行中的那一轮最后一段正文只是过程叙述，
+ *    给它挂「复制全部」，用户复制到的是半截话（见 [projectTimeline] 的说明）；
+ * 2. **它是这一轮的最后一个条目**——后面还跟着工具调用，说明模型当时还在干活，
+ *    这句话不是结论；整轮以工具调用收尾（失败 / 被中断）时也不该有复制入口；
+ * 3. **它不是流式、不是失败留痕**——流式期间正文每个分片都在重排，
+ *    操作区会跟着上下跳；失败留痕是错误提示，不是模型说的话。
+ */
+private fun finalAnswerIndex(turnMessages: List<ChatMessage>, finished: Boolean): Int {
+    if (!finished) return -1
+    val last = turnMessages.lastOrNull() ?: return -1
+    if (last.role != ChatRole.ASSISTANT) return -1
+    if (last.failed || last.streaming || last.text.isBlank()) return -1
+    return turnMessages.lastIndex
+}
 
 /**
  * 时间线的可视窗口。
@@ -147,19 +197,20 @@ data class TimelineWindow(
 fun windowTimeline(
     messages: List<ChatMessage>,
     turns: Int,
-    mode: FoldMode = FoldMode.WHOLE
+    mode: FoldMode = FoldMode.WHOLE,
+    lastTurnRunning: Boolean = false,
 ): TimelineWindow {
     if (messages.isEmpty()) return TimelineWindow(emptyList(), 0, 0)
     val visible = messages.filterNot { it.role == ChatRole.ASSISTANT && it.text.isBlank() }
     val order = visible.map { it.turn }.distinct()
     if (turns <= 0 || order.size <= turns) {
-        return TimelineWindow(projectTimeline(visible, mode), 0, 0)
+        return TimelineWindow(projectTimeline(visible, mode, lastTurnRunning), 0, 0)
     }
     val keepFrom = order[order.size - turns]
     val head = visible.filter { it.turn < keepFrom }
     val tail = visible.filter { it.turn >= keepFrom }
     return TimelineWindow(
-        items = projectTimeline(tail, mode),
+        items = projectTimeline(tail, mode, lastTurnRunning),
         hiddenTurns = order.count { it < keepFrom },
         hiddenMessages = head.size
     )

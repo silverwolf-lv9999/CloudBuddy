@@ -92,7 +92,7 @@ class TimelineProjectionTest {
     }
 
     @Test
-    fun `streaming answer already counts as the final one`() {
+    fun `streaming answer is shown standalone while it grows`() {
         val messages = listOf(
             msg("u0", ChatRole.USER, "写点东西", turn = 0),
             msg("c0", ChatRole.TOOL, "Write", turn = 0),
@@ -377,5 +377,107 @@ class TimelineProjectionTest {
 
         assertEquals(30, page.rows.size)
         assertEquals(0, page.hidden)
+    }
+
+    // ---------- 底栏只属于「这一轮已经结束的最终回答」 ----------
+
+    /** 截图里那一幕：过程叙述后面紧跟工具调用，中间不许出现分隔线和「复制全部」。 */
+    @Test
+    fun `running turn does not mark its mid prose as final answer`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "重试一下", turn = 0),
+            msg("c0", ChatRole.TOOL, "运行 curl", turn = 0, toolState = ToolState.DONE),
+            msg("a0", ChatRole.ASSISTANT, "用 502 重试后成功。同时我先查找当前本地 agent 框架的代码：", turn = 0),
+            msg("c1", ChatRole.TOOL, "搜索 LocalAgent", turn = 0, toolState = ToolState.RUNNING)
+        )
+
+        val items = projectTimeline(messages, FoldMode.BODY, lastTurnRunning = true)
+        val singles = items.filterIsInstance<ChatItem.Single>()
+
+        // 正文照常露出来（用户正在读它），只是不挂底栏
+        assertEquals(listOf("u0", "a0"), singles.map { it.message.id })
+        assertTrue("进行中的轮次不该有最终回答", singles.none { it.finalAnswer })
+    }
+
+    @Test
+    fun `same messages get a final answer once the turn is over`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "跑一下", turn = 0),
+            msg("c0", ChatRole.TOOL, "运行测试", turn = 0, toolState = ToolState.DONE),
+            msg("a0", ChatRole.ASSISTANT, "都通过了", turn = 0)
+        )
+
+        val running = projectTimeline(messages, FoldMode.BODY, lastTurnRunning = true)
+        assertTrue(running.filterIsInstance<ChatItem.Single>().none { it.finalAnswer })
+
+        // 云端报完成后重算，同一批消息才挂上底栏
+        val done = projectTimeline(messages, FoldMode.BODY, lastTurnRunning = false)
+        assertEquals(
+            listOf("a0"),
+            done.filterIsInstance<ChatItem.Single>().filter { it.finalAnswer }.map { it.message.id }
+        )
+    }
+
+    /** 整轮折叠下，进行中那一轮的最后一段正文仍要露出来（否则被折进组里看不见），只是不带底栏。 */
+    @Test
+    fun `whole mode keeps the streaming paragraph visible without footer`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "写个总结", turn = 0),
+            msg("t0", ChatRole.THOUGHT, "先想", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "正在写的正文", turn = 0, streaming = true)
+        )
+
+        val items = projectTimeline(messages, FoldMode.WHOLE, lastTurnRunning = true)
+        val singles = items.filterIsInstance<ChatItem.Single>()
+
+        assertEquals(listOf("u0", "a0"), singles.map { it.message.id })
+        assertTrue(singles.none { it.finalAnswer })
+        assertEquals(1, (items.filterIsInstance<ChatItem.Steps>().single()).steps.size)
+    }
+
+    /** 整轮以工具调用收尾（失败 / 被中断）：没有最终回答，也就没有复制入口。 */
+    @Test
+    fun `turn ending with a tool call has no final answer`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "部署", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "我先看一下配置", turn = 0),
+            msg("c0", ChatRole.TOOL, "运行 deploy.sh", turn = 0, toolState = ToolState.FAILED)
+        )
+
+        for (mode in listOf(FoldMode.WHOLE, FoldMode.BODY)) {
+            val items = projectTimeline(messages, mode)
+            val singles = items.filterIsInstance<ChatItem.Single>()
+            assertTrue("$mode 下不该有最终回答", singles.none { it.finalAnswer })
+            // 正文不能被折进组里看不见
+            assertTrue("$mode 下正文应仍然露出", singles.any { it.message.id == "a0" })
+        }
+    }
+
+    /** 流式中的正文不铺底栏：每个分片都在重排，操作区会跟着上下跳。 */
+    @Test
+    fun `streaming paragraph never gets a footer`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "继续", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "正在输出", turn = 0, streaming = true)
+        )
+
+        val items = projectTimeline(messages, FoldMode.BODY)
+        assertTrue(items.filterIsInstance<ChatItem.Single>().none { it.finalAnswer })
+    }
+
+    /** 只有最后一轮在跑时，前面已完成的轮次照样保留自己的最终回答。 */
+    @Test
+    fun `earlier finished turns keep their footer while the last one runs`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "第一问", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "第一答", turn = 0),
+            msg("u1", ChatRole.USER, "第二问", turn = 1),
+            msg("c1", ChatRole.TOOL, "运行命令", turn = 1, toolState = ToolState.RUNNING)
+        )
+
+        val items = projectTimeline(messages, FoldMode.BODY, lastTurnRunning = true)
+        val finals = items.filterIsInstance<ChatItem.Single>().filter { it.finalAnswer }
+
+        assertEquals(listOf("a0"), finals.map { it.message.id })
     }
 }
