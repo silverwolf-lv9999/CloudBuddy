@@ -2128,9 +2128,16 @@ class BuddyRepository(val settings: AppSettings) {
                 thoughtMsg = null
                 thoughtBuf.clear()
             }
-            fun flushAnswer(cid: String?, finalText: String? = null) {
+            /**
+             * 定稿当前这段正文。
+             *
+             * [interim] 为真表示「后面还有」，这段话只是模型干活途中的半段：界面把它
+             * 跟着思考 / 工具一起折进步骤组，别跟最终结论并列——同一份报告说两遍的观感
+             * 就是这么来的。
+             */
+            fun flushAnswer(cid: String?, finalText: String? = null, interim: Boolean = false) {
                 if (cid == null) return
-                answerMsg?.let { endStreamLocal(cid, it, finalText ?: answerBuf.toString()) }
+                answerMsg?.let { endStreamLocal(cid, it, finalText ?: answerBuf.toString(), interim) }
                 answerMsg = null
                 answerBuf.clear()
             }
@@ -2251,7 +2258,8 @@ class BuddyRepository(val settings: AppSettings) {
                             answerReplace = discardPrevious && answerMsg != null
                             // 不覆盖的场合：上一段是真实说过的话，定稿它，让新的一段另起一条，
                             // 与思考 / 工具调用按真实时间顺序在时间轴上交错。
-                            if (!discardPrevious) flushAnswer(id)
+                            // 标成过程段：它后面还有工具调用和结论，不该跟结论并列显示。
+                            if (!discardPrevious) flushAnswer(id, interim = true)
                         }
                     },
                     // 服务端给了这一段的完整正文（`output_text.done`）：以它为准整段换掉。
@@ -2525,13 +2533,15 @@ class BuddyRepository(val settings: AppSettings) {
     }
 
     /** 流式定稿：正文定格、去掉打字光标、整条落盘。 */
-    private fun endStreamLocal(id: String, msgId: String, finalText: String) {
+    private fun endStreamLocal(id: String, msgId: String, finalText: String, interim: Boolean = false) {
         applyIfActive(id) {
             copy(messages = messages.map { m ->
-                if (m.id == msgId) m.copy(text = finalText, streaming = false) else m
+                if (m.id == msgId) m.copy(text = finalText, streaming = false, interim = interim) else m
             })
         }
-        runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = finalText) } }
+        runCatching {
+            settings.sessionStore.update(id, msgId) { it.copy(text = finalText, interim = interim) }
+        }
     }
 
     /**

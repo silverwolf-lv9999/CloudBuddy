@@ -20,8 +20,12 @@ class TimelineProjectionTest {
         text: String = "x",
         turn: Int = 0,
         toolState: ToolState = ToolState.NONE,
-        streaming: Boolean = false
-    ) = ChatMessage(id, role, text, toolState, streaming, turn)
+        streaming: Boolean = false,
+        interim: Boolean = false
+    ) = ChatMessage(
+        id = id, role = role, text = text, toolState = toolState,
+        streaming = streaming, turn = turn, interim = interim
+    )
 
     @Test
     fun `user and final answer stay visible while steps are grouped`() {
@@ -267,6 +271,38 @@ class TimelineProjectionTest {
         assertEquals(listOf("msg:u0", "steps:0"), items.map { it.key })
         val group = items.last() as ChatItem.Steps
         assertTrue(stepsRunning(group.steps))
+    }
+
+    @Test
+    fun `body mode 过程性正文跟着步骤走而不是跟结论并列`() {
+        // 模型调工具前顺口说的半段，和工具调用后给出的结论，内容往往高度相似。
+        // 两段都当正文铺出来，用户看到的就是「同一份报告说了两遍」。
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "看下沙箱", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "我先查一下磁盘和网络", turn = 0, interim = true),
+            msg("c0", ChatRole.TOOL, "Bash", turn = 0, toolState = ToolState.DONE),
+            msg("a1", ChatRole.ASSISTANT, "当前沙箱概况：……", turn = 0)
+        )
+
+        val items = projectTimeline(messages, FoldMode.BODY)
+
+        assertEquals(listOf("msg:u0", "steps:0", "msg:a1"), items.map { it.key })
+        val group = items[1] as ChatItem.Steps
+        assertEquals(listOf("a0", "c0"), group.steps.map { it.id })
+    }
+
+    @Test
+    fun `过程性正文不会被当成最终回答`() {
+        // 本轮以过程段收尾（工具还在跑）时，它不能挂上「复制全部」——
+        // 用户复制到的会是一句没说完的半截话。
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "看下沙箱", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "我先查一下", turn = 0, interim = true)
+        )
+
+        val items = projectTimeline(messages, FoldMode.WHOLE, lastTurnRunning = false)
+
+        assertTrue(items.none { it is ChatItem.Single && it.finalAnswer })
     }
 
     @Test

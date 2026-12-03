@@ -145,7 +145,15 @@ private fun projectBodyPreservingTurn(
     ordered.forEach { message ->
         when (message.role) {
             // 用户消息与正文都要露出来；正文之前的思考/工具先结算成一条折叠条。
-            ChatRole.USER, ChatRole.ASSISTANT -> {
+            ChatRole.USER -> {
+                flush()
+                items += ChatItem.Single(message)
+            }
+            ChatRole.ASSISTANT -> if (message.interim) {
+                // 过程性正文（调工具前说的那半段）不是结论：它跟着步骤走。
+                // 「正文都露出来」说的是模型正式说的话，不是干活途中的自言自语。
+                buffer += message
+            } else {
                 flush()
                 items += ChatItem.Single(message, finalAnswer = message.id == finalId)
             }
@@ -182,7 +190,7 @@ private fun liftTrailingThoughts(list: List<ChatMessage>, answerIndex: Int): Lis
 
 /** 这是一段要露出来的正文（不是失败留痕）。流式中的也算，用户要看着它长出来。 */
 private fun ChatMessage.isAnswerText(): Boolean =
-    role == ChatRole.ASSISTANT && text.isNotBlank() && !failed
+    role == ChatRole.ASSISTANT && text.isNotBlank() && !failed && !interim
 
 /**
  * 这一轮里哪一条才是「最终回答」，没有则返回 -1。
@@ -204,7 +212,7 @@ private fun finalAnswerIndex(turnMessages: List<ChatMessage>, finished: Boolean)
     if (index < 0) return -1
     val last = turnMessages[index]
     if (last.role != ChatRole.ASSISTANT) return -1
-    if (last.failed || last.streaming || last.text.isBlank()) return -1
+    if (last.failed || last.streaming || last.text.isBlank() || last.interim) return -1
     return index
 }
 
