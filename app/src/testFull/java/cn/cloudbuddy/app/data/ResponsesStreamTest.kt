@@ -126,10 +126,12 @@ class ResponsesStreamTest {
 
     @Test
     fun `每一段的 done 只纠正自己那段`() = runBlocking {
-        // 一次请求里可能有两段正文（中间夹一个 reasoning item）。第二段的 done
-        // 若把整份 content 换掉，第一段就凭空消失了。
+        // 一次请求里可能有两段正文（模型在两次工具调用之间各说一段）。第二段的 done
+        // 若把整份 content 换掉，第一段就凭空消失了；更常见的是把整份推给界面——
+        // 第二条消息于是以第一段的全文开头，看起来就是「同一段正文说了两遍」。
         server.enqueue(
             sse(
+                """{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[]}}""",
                 """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"第一段"}""",
                 """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"第一段"}""",
                 """{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"m2","role":"assistant","content":[]}}""",
@@ -138,10 +140,35 @@ class ResponsesStreamTest {
                 """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
             )
         )
+        val finals = mutableListOf<String>()
+        val result = OpenAiStreamClient().use {
+            it.stream(
+                cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList(),
+                onContentFinal = { full -> finals += full },
+            )
+        }
+        assertEquals("第一段第二段", result.content)
+        // 推给界面的必须是「这一段」，不是整轮累积：第二条消息只能是第二段。
+        assertEquals(listOf("第二段"), finals)
+    }
+
+    @Test
+    fun `多段各自的 delta 归到各自的段`() = runBlocking {
+        // 有的网关不发 output_item.added，只靠 item_id 区分段。段位若退化成
+        // 「一个全局缓冲区」，第二段的 done 会把第一段吞掉。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"甲"}""",
+                """{"type":"response.output_text.delta","item_id":"m2","output_index":1,"delta":"乙"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"甲甲"}""",
+                """{"type":"response.output_text.done","item_id":"m2","output_index":1,"text":"乙乙"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
         val result = OpenAiStreamClient().use {
             it.stream(cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList())
         }
-        assertEquals("第一段第二段", result.content)
+        assertEquals("甲甲乙乙", result.content)
     }
 
     @Test

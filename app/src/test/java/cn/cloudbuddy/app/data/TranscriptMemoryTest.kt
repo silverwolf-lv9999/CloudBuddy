@@ -53,23 +53,6 @@ class TranscriptMemoryTest {
     }
 
     @Test
-    fun `过程性正文不进入下一轮上下文`() {
-        // 模型上一轮在调工具前说了半段、工具后给了结论。两段都回放，
-        // 它下一轮会照着「同一个意思说两遍」的样板继续——用户看到的重复就是这么来的。
-        val st = store()
-        st.append("c", StoredMessage(id = "u1", role = ChatRole.USER, text = "看下沙箱"))
-        st.append("c", StoredMessage(id = "a1", role = ChatRole.ASSISTANT, text = "我先查一下磁盘", interim = true))
-        st.append("c", StoredMessage(id = "c1", role = ChatRole.TOOL, text = "Bash ls"))
-        st.append("c", StoredMessage(id = "a2", role = ChatRole.ASSISTANT, text = "当前沙箱概况：……"))
-
-        val turns = Transcript.turnsOf(st.messages("c"))
-
-        assertEquals(listOf("看下沙箱", "当前沙箱概况：……"), turns.map { it.text })
-        // 工具摘要要挂在真正的回答上，不能被过程段吃掉
-        assertEquals("Bash ls", turns.last().note)
-    }
-
-    @Test
     fun `消息派生保留 display 字段`() {
         val st = store()
         st.append("c", StoredMessage(id = "m1", role = ChatRole.USER, text = "全文", display = "干净"))

@@ -32,8 +32,6 @@ data class StoredMessage(
     val att: String = "",
     /** 工具输出正文（只有 TOOL 消息可能有），界面点开工具行时显示。 */
     val detail: String = "",
-    /** 过程性正文（模型干活途中说的半段）：跟着步骤一起折起来，不跟结论并列。 */
-    val interim: Boolean = false,
 ) {
     fun toChatMessage(): ChatMessage = ChatMessage(
         id = id,
@@ -42,7 +40,6 @@ data class StoredMessage(
         toolState = toolState,
         turn = turn,
         failed = failed,
-        interim = interim,
         display = display,
         attachments = MsgAttachment.listFromJson(att),
         detail = detail,
@@ -60,8 +57,6 @@ data class StoredMessage(
         .putOpt("d", display.takeIf { it.isNotBlank() })
         .putOpt("a", att.takeIf { it.isNotBlank() })
         .putOpt("x", detail.takeIf { it.isNotBlank() })
-        // 同样只在为真时落盘：老数据读回来是 false，与旧行为一致。
-        .putOpt("im", interim.takeIf { it })
 
     companion object {
         fun of(message: ChatMessage, at: Long = System.currentTimeMillis()): StoredMessage =
@@ -76,7 +71,6 @@ data class StoredMessage(
                 display = message.display,
                 att = MsgAttachment.listToJson(message.attachments),
                 detail = message.detail,
-                interim = message.interim,
             )
 
         fun decode(o: JSONObject): StoredMessage? {
@@ -97,7 +91,6 @@ data class StoredMessage(
                 display = o.optString("d"),
                 att = o.optString("a"),
                 detail = o.optString("x"),
-                interim = o.optBoolean("im", false),
             )
         }
     }

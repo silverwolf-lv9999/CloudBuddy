@@ -35,11 +35,6 @@ object Transcript {
 
                 ChatRole.ASSISTANT -> {
                     if (m.failed) continue
-                    // 过程性正文不回放：它是模型干活途中顺口说的半段，同一轮末尾
-                    // 正式回答已经覆盖了同样的意思。带进历史，模型下一轮会照着
-                    // 「说两遍」的样板继续——用户看到的重复就是这么被传染的。
-                    // 它也不占工具摘要：摘要该挂在真正的回答上。
-                    if (m.interim) continue
                     // 一轮里可能有好几段正文，工具摘要只挂在第一段上，避免重复。
                     val note = if (!noted && tools.isNotEmpty()) tools.joinToString("；") else null
                     noted = true

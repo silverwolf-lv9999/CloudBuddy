@@ -298,12 +298,18 @@ class OpenAiStreamClient : java.io.Closeable {
         private val reasoning = StringBuilder()
 
         /**
-         * 当前这段正文在 [content] 里的起点。
+         * 正文分段：key 是 item_id（缺 id 时退回 output_index），值是该段已收到的文本。
          *
-         * 服务端的 `output_text.done` / message item 给的是**这一段**的全文，
-         * 而 content 是本轮所有段的累积；不记住起点就会把前一段也一起盖掉。
+         * 一次请求里可能有好几段正文（模型在两次工具调用之间各说一段），服务端给的
+         * `output_text.done` / message item 只描述**其中一段**。早先按「段起点 + 截断」
+         * 记录，只要漏掉一个 `output_item.added` 起点就停在上一段，done 一到就把
+         * 前一整段吞掉；而且推给界面的是整轮累积文本，等于把上一段又贴了一遍——
+         * 用户看到的就是「同一段正文说了两遍」。按 item 分开记，两个问题一起消失。
          */
-        private var segStart = 0
+        private val segments = LinkedHashMap<String, StringBuilder>()
+
+        /** 当前正在写的那段。delta 不带 item_id 时靠它归位。 */
+        private var curSeg = ""
 
         /** key 用 item_id（responses）或 index（chat），value 是累积中的一条调用。 */
         private val calls = LinkedHashMap<String, CallAcc>()
@@ -366,13 +372,12 @@ class OpenAiStreamClient : java.io.Closeable {
         ) {
             when (obj.str("type").orEmpty()) {
                 "response.output_text.delta" -> {
-                    val seg = obj.str("delta").orEmpty()
+                    val delta = obj.str("delta").orEmpty()
                     // 段首的纯空白丢掉。实测的网关（api.xingchiapi.com）在正文前
                     // 先发一个只含空格的 message item，照收的话每轮回答都以空格开头；
                     // 正文中间的空行不受影响。
-                    if (seg.isNotEmpty() && !(content.isEmpty() && seg.isBlank())) {
-                        content.append(seg)
-                        runCatching { onContentDelta(seg) }
+                    if (delta.isNotEmpty() && !(content.isEmpty() && delta.isBlank())) {
+                        appendSegment(segKey(obj), delta, onContentDelta)
                     }
                 }
 
@@ -387,8 +392,11 @@ class OpenAiStreamClient : java.io.Closeable {
 
                 "response.output_item.added" -> {
                     val item = obj.obj("item") ?: return
-                    // 新的 message item 就是新的一段正文：记下它在累积文本里的起点。
-                    if (item.str("type") == "message") segStart = content.length
+                    // 新的 message item 就是新的一段正文：把后续 delta / done 都归到它上面。
+                    if (item.str("type") == "message") {
+                        curSeg = item.str("id").orEmpty().ifBlank { segKey(obj, item) }
+                        segments.getOrPut(curSeg) { StringBuilder() }
+                    }
                     if (item.str("type") == "function_call") {
                         val acc = calls.getOrPut(keyOf(obj, item)) { CallAcc() }
                         acc.itemId = item.str("id").orEmpty()
@@ -455,15 +463,14 @@ class OpenAiStreamClient : java.io.Closeable {
                  */
                 "response.output_text.done" -> {
                     val text = obj.str("text").orEmpty()
-                    if (text.isNotEmpty()) reconcileSegment(text, onContentFinal)
+                    if (text.isNotEmpty()) reconcileSegment(segKey(obj), text, onContentFinal)
                 }
 
                 // 拒答也是正文：不接的话用户只看到前半段，后面该说的话凭空消失。
                 "response.refusal.delta" -> {
                     val seg = obj.str("delta").orEmpty()
                     if (seg.isNotEmpty() && !(content.isEmpty() && seg.isBlank())) {
-                        content.append(seg)
-                        runCatching { onContentDelta(seg) }
+                        appendSegment(segKey(obj), seg, onContentDelta)
                     }
                 }
 
@@ -519,7 +526,18 @@ class OpenAiStreamClient : java.io.Closeable {
                 if (text.isNotEmpty()) sb.append(text)
             }
             if (sb.isEmpty()) return
-            reconcileSegment(sb.toString(), onContentFinal)
+            val key = item.str("id").orEmpty().ifBlank { curSeg.ifEmpty { "s0" } }
+            reconcileSegment(key, sb.toString(), onContentFinal)
+        }
+
+        /** 往某一段里追加增量。不存在的段（没有 added 事件）在这里就地建出来。 */
+        private fun appendSegment(key: String, delta: String, onContentDelta: (String) -> Unit) {
+            // 增量落在哪一段，哪一段就是「当前段」：有的网关不发 output_item.added，
+            // 只靠 item_id 区分段，靠 added 推段位会一直停在第一段上。
+            curSeg = key
+            segments.getOrPut(key) { StringBuilder() }.append(delta)
+            content.append(delta)
+            runCatching { onContentDelta(delta) }
         }
 
         /**
@@ -532,18 +550,39 @@ class OpenAiStreamClient : java.io.Closeable {
          *
          * 段首的纯空白仍然丢掉：有的网关在正文前先发一个只有空格的 message item，
          * 照收的话每轮回答都以空格开头。
+         *
+         * 关键：纠正之后只把**这一段**推给界面（[onContentFinal]），不要推整轮累积。
+         * 界面上那条消息代表的就是这一段，推整轮等于把上一段又贴在它开头。
          */
-        private fun reconcileSegment(full: String, onContentFinal: (String) -> Unit) {
+        private fun reconcileSegment(key: String, full: String, onContentFinal: (String) -> Unit) {
             if (full.isEmpty()) return
-            val start = segStart.coerceIn(0, content.length)
-            val cur = content.substring(start)
+            if (curSeg.isEmpty()) curSeg = key
+            val seg = segments.getOrPut(key) { StringBuilder() }
+            val cur = seg.toString()
+            if (cur.isEmpty() && full.isBlank()) return
             if (cur == full) return
             if (cur.startsWith(full)) return
-            if (start == 0 && full.isBlank()) return
-            content.setLength(start)
-            content.append(full)
-            // 已经推给界面的那段是错的：让上层整段换掉，而不是在尾巴上再补一份。
-            runCatching { onContentFinal(content.toString()) }
+            seg.setLength(0)
+            seg.append(full)
+            syncContent()
+            // 只有「当前这段」才推给界面：界面上那条消息代表的就是它。已经定稿的
+            // 前一段改不了（也不该改）——乱序到达的旧 done 不能把新的一段盖掉。
+            if (key == curSeg) runCatching { onContentFinal(seg.toString()) }
+        }
+
+        /** 整轮正文 = 各段按到达顺序拼接（[content] 是 [toResult] 的返回值）。 */
+        private fun syncContent() {
+            content.setLength(0)
+            segments.values.forEach { content.append(it) }
+        }
+
+        /** 事件归属的段：item_id 优先，其次 output_index，最后落在当前段上。 */
+        private fun segKey(obj: JsonObject, item: JsonObject? = null): String {
+            val id = obj.str("item_id").orEmpty().ifBlank { item?.str("id").orEmpty() }
+            if (id.isNotBlank()) return id
+            val idx = (obj["output_index"] as? JsonPrimitive)?.intOrNull
+            if (idx != null) return "s$idx"
+            return curSeg.ifEmpty { "s0" }
         }
 
         private fun remember(item: JsonObject) {
