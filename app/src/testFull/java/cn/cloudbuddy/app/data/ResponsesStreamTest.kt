@@ -63,7 +63,7 @@ class ResponsesStreamTest {
     // ---- 流解析 ----
 
     @Test
-    fun `output_text 增量累积并逐段回调`() = runBlocking {
+    fun `output_text 增量逐字推给界面且只推一条气泡`() = runBlocking {
         server.enqueue(
             sse(
                 """{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}""",
@@ -74,14 +74,21 @@ class ResponsesStreamTest {
                 """{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"你好"}]}]}}""",
             )
         )
+        val texts = mutableListOf<String>()
         val deltas = mutableListOf<String>()
         val result = OpenAiStreamClient().use {
-            it.stream(cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList(), {}, { d -> deltas += d })
+            it.stream(
+                cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList(), {}, { d -> deltas += d },
+                onContentFinal = { full -> texts += full },
+            )
         }
         // item.done 里也有整段文本，不能被当成第二份追加进来
         assertEquals("你好", result.content)
-        assertEquals(listOf("你", "好"), deltas)
         assertEquals("stop", result.finishReason)
+        // 界面用的通道是「这一条气泡现在是这个文本」（逐字推进，整段替换），
+        // 不是「再追加一段」：两条通道并存时谁覆盖谁说不清，正文就会说两遍。
+        assertEquals(listOf("你", "你好"), texts)
+        assertTrue("Responses 不再走增量追加通道", deltas.isEmpty())
     }
 
     @Test
@@ -105,7 +112,8 @@ class ResponsesStreamTest {
         }
         assertEquals("**完整回答**", result.content)
         // 界面拿到的必须是「整段替换」，不是「再追加一份」。
-        assertEquals(listOf("**完整回答**"), final)
+        assertEquals("**完整回答**", final.last())
+        assertTrue(final.none { it.contains("****") })
     }
 
     @Test
@@ -141,15 +149,69 @@ class ResponsesStreamTest {
             )
         )
         val finals = mutableListOf<String>()
+        var breaks = 0
         val result = OpenAiStreamClient().use {
             it.stream(
                 cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList(),
                 onContentFinal = { full -> finals += full },
+                onContentBreak = { breaks++ },
             )
         }
+        // 两段都被记下来（回放给模型时不能丢内容），但推给界面的永远是「这一条气泡」的文本。
         assertEquals("第一段第二段", result.content)
-        // 推给界面的必须是「这一段」，不是整轮累积：第二条消息只能是第二段。
-        assertEquals(listOf("第二段"), finals)
+        assertEquals("第二段", finals.last())
+        // 第二段是另一段话：界面要另起一条，而不是把第一段贴在它开头。
+        assertEquals(1, breaks)
+    }
+
+    @Test
+    fun `拆成两个 item 且开头重复时仍只算一段`() = runBlocking {
+        // 用户实测的那一屏：界面上先出现一条「当前」，紧接着一条「当前沙箱概况：…」，
+        // 退出重进后变成开头重复两个字。真实网关在工具调用那一轮会把同一段正文
+        // 拆成两个 message item：先吐开头两个字符，再从第一个字重说一遍。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[]}}""",
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"当前"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"当前"}""",
+                """{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"m2","role":"assistant","phase":"final_answer","content":[]}}""",
+                """{"type":"response.output_text.delta","item_id":"m2","output_index":1,"delta":"当前沙箱"}""",
+                """{"type":"response.output_text.delta","item_id":"m2","output_index":1,"delta":"概况：\n\n- Linux"}""",
+                """{"type":"response.output_text.done","item_id":"m2","output_index":1,"text":"当前沙箱概况：\n\n- Linux"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"当前"}]},{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"当前沙箱概况：\n\n- Linux"}]}]}}""",
+            )
+        )
+        val finals = mutableListOf<String>()
+        var breaks = 0
+        val result = OpenAiStreamClient().use {
+            it.stream(
+                cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList(),
+                onContentFinal = { full -> finals += full },
+                onContentBreak = { breaks++ },
+            )
+        }
+        // 全文只有一份：`当前` 是它的开头，不是另一段话。
+        assertEquals("当前沙箱概况：\n\n- Linux", result.content)
+        assertEquals(0, breaks)
+        assertEquals("当前沙箱概况：\n\n- Linux", finals.last())
+        // 中途任何一个时刻，推给界面的都不能是「当前当前沙箱…」
+        assertTrue(finals.none { it.startsWith("当前当前") })
+    }
+
+    @Test
+    fun `先吐两个字再来全文不重复`() = runBlocking {
+        // 同一个 item 内的版本：delta 只发了开头，done 给全文。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"当前"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"当前沙箱概况"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
+        val result = OpenAiStreamClient().use {
+            it.stream(cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList())
+        }
+        assertEquals("当前沙箱概况", result.content)
     }
 
     @Test

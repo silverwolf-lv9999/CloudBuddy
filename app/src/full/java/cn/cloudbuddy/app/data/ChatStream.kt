@@ -132,12 +132,18 @@ class OpenAiStreamClient : java.io.Closeable {
         onContentDelta: (String) -> Unit = {},
         onProtocolLearned: (ApiProtocol) -> Unit = {},
         onContentFinal: (String) -> Unit = {},
+        /**
+         * 这一段正文说完了，后面的话要另起一条（一次请求里模型可以先后说两段，
+         * 中间夹着工具调用）。上层靠它把上一条定稿、新的一条另起。
+         */
+        onContentBreak: () -> Unit = {},
     ): ChatStreamResult {
         val requested = config.effectiveProtocol
         return try {
             attempt(
                 config, requested, messages, toolSpecs,
                 onReasoningDelta, onContentDelta, onContentFinal = onContentFinal,
+                onContentBreak = onContentBreak,
             )
         } catch (e: ChatStreamException) {
             /*
@@ -157,6 +163,7 @@ class OpenAiStreamClient : java.io.Closeable {
                         config.copy(protocol = ApiProtocol.RESPONSES.key),
                         ApiProtocol.RESPONSES, messages, toolSpecs,
                         onReasoningDelta, onContentDelta, onContentFinal = onContentFinal,
+                        onContentBreak = onContentBreak,
                     )
                     // 记住了下次就不用再撞一次 400。
                     runCatching { onProtocolLearned(ApiProtocol.RESPONSES) }
@@ -166,7 +173,8 @@ class OpenAiStreamClient : java.io.Closeable {
                 requested == ApiProtocol.RESPONSES && e.rejectsEchoedItems() ->
                     attempt(
                         config, ApiProtocol.RESPONSES, messages, toolSpecs,
-                        onReasoningDelta, onContentDelta, echoItems = false, onContentFinal = onContentFinal,
+                        onReasoningDelta, onContentDelta, echoItems = false,
+                        onContentFinal = onContentFinal, onContentBreak = onContentBreak,
                     )
 
                 else -> throw e
@@ -184,6 +192,7 @@ class OpenAiStreamClient : java.io.Closeable {
         onContentDelta: (String) -> Unit,
         echoItems: Boolean = true,
         onContentFinal: (String) -> Unit = {},
+        onContentBreak: () -> Unit = {},
     ): ChatStreamResult {
         val url = config.streamUrl
         val body = when (protocol) {
@@ -204,7 +213,11 @@ class OpenAiStreamClient : java.io.Closeable {
             }
             readEvents(response) { obj ->
                 if (protocol == ApiProtocol.RESPONSES) {
-                    acc.onResponsesEvent(obj, onReasoningDelta, onContentDelta, onContentFinal)
+                    acc.onResponsesEvent(
+                        obj, onReasoningDelta, onContentDelta,
+                        onContentFinal = onContentFinal,
+                        onContentBreak = onContentBreak,
+                    )
                 } else {
                     acc.onChatEvent(obj, onReasoningDelta, onContentDelta)
                 }
@@ -305,11 +318,29 @@ class OpenAiStreamClient : java.io.Closeable {
          * 记录，只要漏掉一个 `output_item.added` 起点就停在上一段，done 一到就把
          * 前一整段吞掉；而且推给界面的是整轮累积文本，等于把上一段又贴了一遍——
          * 用户看到的就是「同一段正文说了两遍」。按 item 分开记，两个问题一起消失。
+         *
+         * 但「按 item 分开」只解决记账，不解决**段数本身是网关心情**这件事：
+         * 同一家网关单轮问答时一个 item 说完，工具调用那轮拆成两个 item（先吐开头
+         * 两个字符，再从第一个字重说），还有的实现根本不发 `output_item.added`。
+         * 于是段与段之间是不是「同一段话」得靠**文本关系**判断（[OverlapText]），
+         * 不能靠 id：见 [onTextChanged]。
          */
         private val segments = LinkedHashMap<String, StringBuilder>()
 
         /** 当前正在写的那段。delta 不带 item_id 时靠它归位。 */
         private var curSeg = ""
+
+        /**
+         * 界面上那一条气泡现在代表哪一段。
+         *
+         * 一次请求里可以有多个 item，但界面上的「一条气泡」只跟着一个 item 走：
+         * 后一个 item 是前一个的开头重说时换掉这一条的内容，是另一段话时另起一条。
+         * 分清这两种，才不会出现「两条消息、开头重复两个字」。
+         */
+        private var settledSeg = ""
+
+        /** 已经被后来的段接管、不再代表界面气泡的段。它们的文本仍是全文的一部分。 */
+        private val retired = HashSet<String>()
 
         /**
          * 已经拿到权威全文的段。
@@ -376,22 +407,36 @@ class OpenAiStreamClient : java.io.Closeable {
         fun onResponsesEvent(
             obj: JsonObject,
             onReasoningDelta: (String) -> Unit,
-            onContentDelta: (String) -> Unit,
+            @Suppress("UNUSED_PARAMETER") onContentDelta: (String) -> Unit,
             onContentFinal: (String) -> Unit = {},
+            onContentBreak: () -> Unit = {},
         ) {
+            // 正文一律走 [onContentFinal]（整段替换），不走增量追加：
+            // 增量是「服务端说的话」，[onContentFinal] 是「这一条气泡现在应该显示什么」。
+            // 两条通道并存时，界面上的文本会一半来自追加、一半来自纠正，谁覆盖谁说不清——
+            // 前面几版就是这个毛病（正文说两遍、说完又退回开头）。
+            val push: (String) -> Unit = { full -> runCatching { onContentFinal(full) } }
+            val breakHere: () -> Unit = { runCatching { onContentBreak() } }
+
             when (obj.str("type").orEmpty()) {
                 "response.output_text.delta" -> {
                     val delta = obj.str("delta").orEmpty()
                     val key = segKey(obj)
+                    curSeg = key
                     // 这一段已经有全文了：后面的增量是重发，丢掉。
-                    if (key in finalized) {
-                        curSeg = key
-                    } else if (delta.isNotEmpty() && !(content.isEmpty() && delta.isBlank())) {
-                        // 段首的纯空白丢掉。实测的网关（api.xingchiapi.com）在正文前
-                        // 先发一个只含空格的 message item，照收的话每轮回答都以空格开头；
-                        // 正文中间的空行不受影响。
-                        appendSegment(key, delta, onContentDelta)
-                    }
+                    if (key in finalized) return
+                    if (delta.isEmpty()) return
+                    val seg = segments.getOrPut(key) { StringBuilder() }
+                    // 段首的纯空白丢掉（每个 item 各自算段首）。实测的网关
+                    // （api.xingchiapi.com）在正文前先发一个只含空格的 message item，
+                    // 照收的话每轮回答都以空格开头——按整条流判断是不够的：
+                    // 答案说完之后再发一个占位 item，就会凭空多出一条只含空格的气泡。
+                    // 正文中间的空行不受影响。
+                    if (seg.isEmpty() && delta.isBlank()) return
+                    val fresh = seg.isEmpty()
+                    seg.append(delta)
+                    syncContent()
+                    onTextChanged(key, fresh, push, breakHere)
                 }
 
                 // 推理有两种下发方式：gpt-5 是 summary，o 系列是 reasoning_text。
@@ -454,7 +499,7 @@ class OpenAiStreamClient : java.io.Closeable {
                         "reasoning" -> remember(item)
                         // item 里的成品是这一段正文的权威全文：既兜底「完全不发 delta」
                         // 的实现，也修正「delta 只漏了几个字」的实现。
-                        "message" -> reconcileMessage(item, onContentFinal)
+                        "message" -> reconcileMessage(item, push, breakHere)
                     }
                 }
 
@@ -464,7 +509,7 @@ class OpenAiStreamClient : java.io.Closeable {
                     if (obj.str("type") != "response.incomplete" && resp.str("status") == "incomplete") {
                         finish = "length"
                     }
-                    readFinalResponse(resp, onContentFinal)
+                    readFinalResponse(resp, push, breakHere)
                 }
 
                 /*
@@ -476,14 +521,21 @@ class OpenAiStreamClient : java.io.Closeable {
                  */
                 "response.output_text.done" -> {
                     val text = obj.str("text").orEmpty()
-                    if (text.isNotEmpty()) reconcileSegment(segKey(obj), text, onContentFinal)
+                    if (text.isNotEmpty()) reconcileSegment(segKey(obj), text, push, breakHere)
                 }
 
                 // 拒答也是正文：不接的话用户只看到前半段，后面该说的话凭空消失。
                 "response.refusal.delta" -> {
                     val seg = obj.str("delta").orEmpty()
-                    if (seg.isNotEmpty() && !(content.isEmpty() && seg.isBlank())) {
-                        appendSegment(segKey(obj), seg, onContentDelta)
+                    val key = segKey(obj)
+                    if (seg.isNotEmpty()) {
+                        if (key in finalized) return
+                        val sb = segments.getOrPut(key) { StringBuilder() }
+                        if (sb.isEmpty() && seg.isBlank()) return
+                        val fresh = sb.isEmpty()
+                        sb.append(seg)
+                        syncContent()
+                        onTextChanged(key, fresh, push, breakHere)
                     }
                 }
 
@@ -505,13 +557,17 @@ class OpenAiStreamClient : java.io.Closeable {
         }
 
         /** 收尾事件里的完整 output：既是兜底（没有 delta 的实现），也是 reasoning item 的来源。 */
-        private fun readFinalResponse(resp: JsonObject, onContentFinal: (String) -> Unit = {}) {
+        private fun readFinalResponse(
+            resp: JsonObject,
+            push: (String) -> Unit,
+            breakHere: () -> Unit,
+        ) {
             val output = resp["output"] as? JsonArray ?: return
             output.forEach { raw ->
                 val item = raw as? JsonObject ?: return@forEach
                 when (item.str("type")) {
                     "reasoning" -> remember(item)
-                    "message" -> reconcileMessage(item, onContentFinal)
+                    "message" -> reconcileMessage(item, push, breakHere)
                     "function_call" -> {
                         val callId = item.str("call_id").orEmpty().ifBlank { item.str("id").orEmpty() }
                         if (callId.isBlank()) return@forEach
@@ -530,7 +586,7 @@ class OpenAiStreamClient : java.io.Closeable {
         }
 
         /** 把一条 message item 的 content 拼成整段文本，再按「同一段」的规则纠正。 */
-        private fun reconcileMessage(item: JsonObject, onContentFinal: (String) -> Unit) {
+        private fun reconcileMessage(item: JsonObject, push: (String) -> Unit, breakHere: () -> Unit) {
             val parts = item["content"] as? JsonArray ?: return
             val sb = StringBuilder()
             parts.forEach { raw ->
@@ -540,17 +596,7 @@ class OpenAiStreamClient : java.io.Closeable {
             }
             if (sb.isEmpty()) return
             val key = item.str("id").orEmpty().ifBlank { curSeg.ifEmpty { "s0" } }
-            reconcileSegment(key, sb.toString(), onContentFinal)
-        }
-
-        /** 往某一段里追加增量。不存在的段（没有 added 事件）在这里就地建出来。 */
-        private fun appendSegment(key: String, delta: String, onContentDelta: (String) -> Unit) {
-            // 增量落在哪一段，哪一段就是「当前段」：有的网关不发 output_item.added，
-            // 只靠 item_id 区分段，靠 added 推段位会一直停在第一段上。
-            curSeg = key
-            segments.getOrPut(key) { StringBuilder() }.append(delta)
-            content.append(delta)
-            runCatching { onContentDelta(delta) }
+            reconcileSegment(key, sb.toString(), push, breakHere)
         }
 
         /**
@@ -563,11 +609,8 @@ class OpenAiStreamClient : java.io.Closeable {
          *
          * 段首的纯空白仍然丢掉：有的网关在正文前先发一个只有空格的 message item，
          * 照收的话每轮回答都以空格开头。
-         *
-         * 关键：纠正之后只把**这一段**推给界面（[onContentFinal]），不要推整轮累积。
-         * 界面上那条消息代表的就是这一段，推整轮等于把上一段又贴在它开头。
          */
-        private fun reconcileSegment(key: String, full: String, onContentFinal: (String) -> Unit) {
+        private fun reconcileSegment(key: String, full: String, push: (String) -> Unit, breakHere: () -> Unit) {
             if (full.isEmpty()) return
             // 这一段到此为止：之后再来的增量不再收（见 [finalized]）。
             finalized += key
@@ -577,18 +620,68 @@ class OpenAiStreamClient : java.io.Closeable {
             if (cur.isEmpty() && full.isBlank()) return
             if (cur == full) return
             if (cur.startsWith(full)) return
+            val fresh = cur.isEmpty()
             seg.setLength(0)
             seg.append(full)
             syncContent()
-            // 只有「当前这段」才推给界面：界面上那条消息代表的就是它。已经定稿的
-            // 前一段改不了（也不该改）——乱序到达的旧 done 不能把新的一段盖掉。
-            if (key == curSeg) runCatching { onContentFinal(seg.toString()) }
+            onTextChanged(key, fresh, push, breakHere)
         }
 
-        /** 整轮正文 = 各段按到达顺序拼接（[content] 是 [toResult] 的返回值）。 */
+        /**
+         * 某一段的文本变了：决定它还算不算「界面上这一条气泡」，然后把整条气泡应有的文本推上去。
+         *
+         * 这才是「正文说两遍」真正该在这里解决的地方。同一个请求里服务端可以给好几个
+         * message item，它们的关系只有两种：
+         * - **同一段话的另一份**（先吐`当前`，再从头来一遍 `当前沙箱概况：…`）：
+         *   换掉界面上这一条的文本，绝不能另开一条——另开就是用户在截图里看到的
+         *   「一条写着当前，下一条写着当前沙箱概况」。
+         * - **另一段话**（工具调用前后各说一段）：把上一条定稿，另起一条，与时间轴一致。
+         *
+         * 判据只有文本关系（[OverlapText]），不看 item id：段数怎么拆是网关心情，
+         * 按 id 归段的结果就是同一个 bug 换个网关变个样子。
+         *
+         * [fresh] 表示这是该段的第一段文本：只有这种事件才可能是「新的一段话」的开头，
+         * 后续增量与收尾事件的纠正都只往已有判断上贴，不会另开气泡
+         * （收尾事件会把历史 item 再走一遍，那时绝不能再开气泡）。
+         */
+        private fun onTextChanged(key: String, fresh: Boolean, push: (String) -> Unit, breakHere: () -> Unit) {
+            val cur = segments[key]?.toString().orEmpty()
+            if (key in retired) return
+            if (key == settledSeg) {
+                if (cur.isNotEmpty()) push(cur)
+                return
+            }
+            if (settledSeg.isEmpty()) {
+                if (cur.isNotEmpty()) {
+                    settledSeg = key
+                    push(cur)
+                }
+                return
+            }
+            val prev = segments[settledSeg]?.toString().orEmpty()
+            // 这一段还是上一段的开头片段：往下长才知道是「重说」还是「新的一段」。
+            // 先别动界面，几毫秒的事，比先贴一遍再删掉好。
+            if (OverlapText.undecided(prev, cur)) return
+            if (OverlapText.restates(prev, cur)) {
+                // 同一段话从头重说（网关重试 / 拆成两个 item 重发）：接管这一条气泡。
+                retired += settledSeg
+                settledSeg = key
+                push(cur)
+                return
+            }
+            if (fresh || !cur.startsWith(prev)) {
+                // 另一段话：上一条定稿，另起一条。
+                breakHere()
+            }
+            retired += settledSeg
+            settledSeg = key
+            push(cur)
+        }
+
+        /** 整轮正文 = 各段按到达顺序拼接，但同一段话不写两遍（[OverlapText.fold]）。 */
         private fun syncContent() {
             content.setLength(0)
-            segments.values.forEach { content.append(it) }
+            content.append(OverlapText.fold(segments.values.map { it.toString() }))
         }
 
         /** 事件归属的段：item_id 优先，其次 output_index，最后落在当前段上。 */

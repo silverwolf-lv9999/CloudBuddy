@@ -238,6 +238,9 @@ class SessionAgent(
                 onContentDelta = { seg -> runCatching { onDelta(ChatRole.ASSISTANT, seg) } },
                 onProtocolLearned = onProtocolLearned,
                 onContentFinal = { full -> runCatching { onLive(ChatRole.ASSISTANT, full) } },
+                // 同一个请求里模型又开了另一段正文（工具调用前后各说一段）：
+                // 让上层把上一条定稿、新的一条另起，而不是接在上一段后面。
+                onContentBreak = { runCatching { onStreamRestart(ChatRole.ASSISTANT, false) } },
             )
             // 这段思考想完了：定稿上层正在流式显示的思考消息。
             if (result.reasoning.isNotBlank()) runCatching { onThought(result.reasoning) }

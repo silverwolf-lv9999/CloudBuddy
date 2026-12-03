@@ -35,13 +35,12 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.12
-        // （versionCode 54）。这一版堵的是「正文说两遍」剩下的三个入口：
-        // done 之后重发的增量被追加、流式写入在界面旧文本上 +delta、以及
-        // 界面状态读改写竞态导致上一条迟迟不去掉打字光标。
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.13
+        // （versionCode 55）。这一版换的是防重复的**判据**：不再按 item id 归段
+        // （段数怎么拆是网关心情），改按文本关系判断「同一段话的另一份」。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 55
-        versionName = "1.7.13"
+        versionCode = 56
+        versionName = "1.7.14"
         vectorDrawables { useSupportLibrary = true }
     }
 

@@ -2127,6 +2127,8 @@ class BuddyRepository(val settings: AppSettings) {
             var answerMsg: String? = null
             val thoughtBuf = StringBuilder()
             val answerBuf = StringBuilder()
+            /** 这一轮在时间轴上的编号；收尾对账按它找本轮的消息。 */
+            var turn = -1
             // 下一段 ASSISTANT 增量要不要**替换**现有正文而不是追加。
             // agent 重试一次请求时（上一次流到一半断了），服务端会把同一段话从头再说一遍；
             // 照常追加的话屏幕上就是「半截 + 全文」，看起来像模型把话说重复了。
@@ -2160,6 +2162,31 @@ class BuddyRepository(val settings: AppSettings) {
                 // 气泡里显示缩略图 / 文件片（TranscriptMemory 会把这条升级成
                 // 带 <attachments>/<attached_images> 提示块的全文，display 不变）。
                 pushLocal(id, ChatRole.USER, askText, display = askText, attachments = attachments)
+                // 这句提问属于哪一轮：本轮的正文 / 思考 / 工具都挂同一个编号，
+                // 收尾对账（[reconcileTurnLocal]）按它把这一轮的消息捞出来。
+                turn = turnOf(id, ChatRole.ASSISTANT)
+
+                /**
+                 * 打开（或复用）本轮那条正文气泡，返回它的 id。
+                 *
+                 * 「复用」有两种：本段已经在写（[answerMsg] 非空），或者上一段正文
+                 * 还没定稿地留在屏幕上。后者绝不能另开一条——两条同时处于「打字中」，
+                 * 用户看到的就是同一段正文出现两遍、中间隔着一条光标；
+                 * 而先开的那条落盘的是它推送那一刻的头几个字，退出重进就只剩开头。
+                 */
+                fun openAnswer(text: String): String {
+                    val current = answerMsg
+                    if (current != null) {
+                        setStreamLocal(id, current, text)
+                        return current
+                    }
+                    val leaked = if (turn >= 0) streamingAnswerId(id, turn) else null
+                    if (leaked != null) {
+                        setStreamLocal(id, leaked, text)
+                        return leaked
+                    }
+                    return pushStreamLocal(id, ChatRole.ASSISTANT, text)
+                }
                 // 上面这一句已经落盘（[pushLocal] 同时写界面与消息流）。
                 // 后面拿沙箱、传附件、调模型任何一步失败或被打断，用户已经说出口的
                 // 这句话都不能跟着一起消失——重进会话时至少还在。
@@ -2232,8 +2259,8 @@ class BuddyRepository(val settings: AppSettings) {
                                 if (answerMsg == null) {
                                     answerBuf.setLength(0)
                                     answerBuf.append(delta)
-                                    // pushStreamLocal 已把首段写进正文，这里不能再追加一次。
-                                    answerMsg = pushStreamLocal(id, ChatRole.ASSISTANT, answerBuf.toString())
+                                    // openAnswer 已把这段写进正文，这里不能再追加一次。
+                                    answerMsg = openAnswer(answerBuf.toString())
                                 } else {
                                     // 重试：这一段从第一个字重新来，清掉旧的半截再接着攒。
                                     if (answerReplace) {
@@ -2278,11 +2305,7 @@ class BuddyRepository(val settings: AppSettings) {
                                 answerReplace = false
                                 answerBuf.setLength(0)
                                 answerBuf.append(full)
-                                if (answerMsg == null) {
-                                    answerMsg = pushStreamLocal(id, ChatRole.ASSISTANT, full)
-                                } else {
-                                    setStreamLocal(id, answerMsg!!, full)
-                                }
+                                answerMsg = openAnswer(full)
                             }
 
                             else -> Unit
@@ -2300,7 +2323,12 @@ class BuddyRepository(val settings: AppSettings) {
                 finishToolPlaceholder(id)
                 if (answerMsg != null) {
                     // 回答已经流式显示过了：定稿即可，别再 push 一条重复的。
-                    flushAnswer(id, reply.answer)
+                    //
+                    // 定稿用**气泡里那一份**，不用 reply.answer：后者是整轮累积
+                    // （含前面几条气泡已经说过的段落）。灌进来就是把那几段又说一遍，
+                    // 用户看到的正是「正文重复」。只有「已停下」这类收尾说明才是新的。
+                    val shown = answerBuf.toString()
+                    flushAnswer(id, shown + tailBeyond(shown, reply.answer))
                 } else {
                     pushLocal(id, ChatRole.ASSISTANT, reply.answer)
                 }
@@ -2331,6 +2359,8 @@ class BuddyRepository(val settings: AppSettings) {
             } finally {
                 convId?.let { customJobs.remove(it) }
                 if (pendingCustomJob === coroutineContext[Job]) pendingCustomJob = null
+                // 收尾对账放在清 sending 之前：这一轮屏幕上是什么，落盘就该是什么。
+                if (turn >= 0) convId?.let { runCatching { reconcileTurnLocal(it, turn) } }
                 applyIfActive(convId) { copy(sending = false) }
                 // 自定义模式不产生云端记录，但有产物落进沙箱时工作区仍然要刷新。
                 runCatching { refreshWorkspaceQuietly(convId) }
@@ -2476,6 +2506,86 @@ class BuddyRepository(val settings: AppSettings) {
         return msgId
     }
 
+    /**
+     * 本轮里还没定稿的正文气泡（正常情况下至多一条）。
+     *
+     * 只用在 [openAnswer] 的兜底：任何路径漏掉一次收口，屏幕上就会留着一条
+     * 还在打字的正文，再开一条就成了「同一段正文两遍，中间隔一条光标」。
+     */
+    private fun streamingAnswerId(id: String, turn: Int): String? {
+        // 只在本会话是当前会话时找：否则 _ui 里放的是别的会话的消息，
+        // 复用它等于把这条回答写到别人的屏幕上去。
+        if (_ui.value.activeId != id) return null
+        return _ui.value.messages.lastOrNull {
+            it.role == ChatRole.ASSISTANT && it.streaming && it.turn == turn && it.text.isNotBlank()
+        }?.id
+    }
+
+    /**
+     * 一轮结束时对账：把这一轮的正文收口，让**屏幕上看到的**、**落盘的**、
+     * **重进会话再看到的**三者是同一份。
+     *
+     * 为什么必须在收尾处再查一遍：前面所有防重复的逻辑（按段归位、done 纠正、
+     * 全量覆盖、重试作废）都是「在路上」的判断，任何一条路径漏掉一次收口，
+     * 屏幕上就会留下一条还在打字的正文——而**它落盘的是推送那一刻的头几个字**。
+     * 用户实际看到的正是这个组合：正文完整地出现了两遍、中间隔着一条光标；
+     * 退出重进后前一条只剩开头两个字（`当前`），因为那条从来没定稿。
+     *
+     * 这里只做两件事，都是幂等的：
+     * 1. 本轮还在「打字中」的消息一律定稿，正文取界面里那一份（推给用户的才是真的）；
+     * 2. 本轮相邻两条正文是同一段话的两份时，只留完整的那一条，界面与磁盘一起删。
+     */
+    private fun reconcileTurnLocal(id: String, turn: Int) {
+        // 判据两边各算一次：界面里那一份比磁盘上的新（流式期间只更新界面），
+        // 两边可能处于不同阶段，不能拿一边的结论去改另一边。
+        val stored = runCatching { settings.sessionStore.messages(id) }.getOrDefault(emptyList())
+        val staleOnDisk = OverlapText.duplicateIds(
+            stored.filter { it.role == ChatRole.ASSISTANT && it.turn == turn && it.text.isNotBlank() && !it.failed }
+                .map { it.id to it.text }
+        )
+        if (staleOnDisk.isNotEmpty()) {
+            runCatching { settings.sessionStore.replace(id, stored.filterNot { it.id in staleOnDisk }) }
+        }
+
+        var staleInUi = emptySet<String>()
+        val unfinalized = mutableListOf<String>()
+        applyIfActive(id) {
+            val mine = messages.filter {
+                it.role == ChatRole.ASSISTANT && it.turn == turn && it.text.isNotBlank() && !it.failed
+            }
+            staleInUi = OverlapText.duplicateIds(mine.map { it.id to it.text })
+            // 还在打字的那几条就是要定稿的：正文取界面里这一份。
+            unfinalized += messages.filter {
+                it.turn == turn && it.streaming && it.id !in staleInUi
+            }.map { it.id }
+            val kept = messages.filterNot { it.id in staleInUi }
+            copy(
+                messages = kept.map { m ->
+                    if (m.turn == turn && m.streaming) m.copy(streaming = false) else m
+                },
+            )
+        }
+        val byId = _ui.value.messages.associate { it.id to it.text }
+        unfinalized.forEach { msgId ->
+            byId[msgId]?.let { body ->
+                runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = body) } }
+            }
+        }
+    }
+
+    /**
+     * 气泡里已经显示过 [bubble] 之后，[round] 里还有哪些**没显示过**的话。
+     *
+     * 唯一来源是 agent 往最终回答后面追加的收尾说明（「已停下：…」「已连续执行 N 步」）。
+     * 整轮累积的前半段属于前面那几条气泡，拿回来就是重复。
+     */
+    private fun tailBeyond(bubble: String, round: String): String {
+        val b = bubble.trim()
+        if (b.isEmpty()) return ""
+        val r = round.trim()
+        return if (r.startsWith(b)) r.substring(b.length) else ""
+    }
+
     /** 图片副本进 `filesDir/attachments/<会话>/`，气泡缩略图用；失败返回 null（只影响显示）。 */
     private fun stashAttachment(convId: String, a: PendingAttachment): String? = runCatching {
         val dir = java.io.File(settings.attachmentDir, convId).apply { mkdirs() }
@@ -2531,24 +2641,38 @@ class BuddyRepository(val settings: AppSettings) {
 
     /** 流式定稿：正文定格、去掉打字光标、整条落盘。 */
     private fun endStreamLocal(id: String, msgId: String, finalText: String) {
-        // 同一轮里两段正文一模一样：模型把同一段话又说了一遍（网关重发、或者工具
-        // 前后各说一次而内容没变）。两段都留下就是用户在屏幕上看到的「正文两遍」，
-        // 而且读起来像是客户端把消息复制了一份。留后一段（通常是完整版）。
-        var duplicateOf: String? = null
+        // 同一轮里前一条正文只是这一条的开头片段：模型把同一段话说了两遍
+        // （网关拆成两个 item、或者重试后又从头说）。两段都留下就是用户看到的
+        // 「整段重复」，重进会话之后又变成「开头重复两个字」——因为落盘的是两条。
+        // 留后一条（完整版），前一条整条删掉。
+        var dropId: String? = null
+        val mine = finalText.trim()
         applyIfActive(id) {
             val index = messages.indexOfFirst { it.id == msgId }
+            val self = messages.getOrNull(index)
             val prev = if (index > 0) {
                 messages.subList(0, index).lastOrNull {
-                    it.role == ChatRole.ASSISTANT && !it.streaming && !it.failed && it.text.isNotBlank()
+                    it.role == ChatRole.ASSISTANT && !it.streaming && !it.failed &&
+                        it.text.isNotBlank() && it.turn == self?.turn
                 }
             } else null
-            if (prev != null && prev.text.trim() == finalText.trim()) duplicateOf = prev.id
-            val kept = if (duplicateOf == null) messages else messages.filterNot { it.id == duplicateOf }
+            val theirs = prev?.text?.trim().orEmpty()
+            if (prev != null && theirs.length >= 2) {
+                when {
+                    // 一字不差：同一段话说了两遍。
+                    mine == theirs -> dropId = prev.id
+                    // 前一条是这一条的开头截断（`当前` 与 `当前沙箱概况：…`）。
+                    mine.startsWith(theirs) -> dropId = prev.id
+                    // 反过来：这一条才是片段，前一条已是全文。
+                    theirs.startsWith(mine) -> dropId = msgId
+                }
+            }
+            val kept = if (dropId == null) messages else messages.filterNot { it.id == dropId }
             copy(messages = kept.map { m ->
                 if (m.id == msgId) m.copy(text = finalText, streaming = false) else m
             })
         }
-        duplicateOf?.let { dup ->
+        dropId?.let { dup ->
             // 落盘那份同样只留一条：重进会话不该又变回两遍。
             runCatching {
                 settings.sessionStore.replace(
@@ -2557,7 +2681,9 @@ class BuddyRepository(val settings: AppSettings) {
                 )
             }
         }
-        runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = finalText) } }
+        if (dropId != msgId) {
+            runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = finalText) } }
+        }
     }
 
     /**
