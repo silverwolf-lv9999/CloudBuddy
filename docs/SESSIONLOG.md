@@ -233,3 +233,23 @@
 - 线上核对：`GET /commits/bb4426c|583ce83|1504e23` 的 `author.login` 全部为
   `silverwolf-lv9999`。contributors 列表仍是旧值，属 GitHub 侧缓存，需等刷新。
 - 固化：AGENTS 补坑 77（提交身份不许 `-c` 覆盖），README 坑数同步为 77。
+
+## 2026-12-03 · 发 v1.7.0：把本地测试线的编号收回到正式序列
+
+- 用户复测「正文说两遍」通过（第六轮，判据换成 `OverlapText` 之后）。紧接着提出：可以发 GitHub 了，
+  Release 版本号定 **1.7.0**，`versionCode` 不要变小——他要的是「发出去的版本号连续」。
+- 查 tag：`git tag --sort=-v:refname | head -3` → `v1.6.2 / v1.6.1 / v1.6.0`。也就是说 1.7.1→1.7.14
+  这十四个号**一个都没发出去**，按 1.7.14 发就成了 v1.6.2 之后跳十几号的版本。
+  于是 versionName 收回 `1.7.0`、versionCode 保持 `56`。versionCode 不能跟着退：
+  它只受 Android 覆盖安装约束（必须升序），退到 1.7.0 名义上的 42，装了本地线的机器就再也装不上。
+- 文档同步：新建 `docs/releases/v1.7.0.md`（CI 拿它当 Release 正文），FIXLOG 首条改
+  「1.7.0 / 56（合并本地线 1.7.1–1.7.14）」，原来那条 1.7.0 标成「本地线 1.7.0 / 42」避免重号；
+  README 版本 / tag 示例 / 单测数（1405）同步；AGENTS 补规则 5（唯一允许两个号不同步的情形）。
+- 发布：`scripts/verify.sh` 全绿（单测 1405 / lint 0 / 冒烟 6/6 / 三包同证书）→ 提交 `434748e`
+  → push main（首次 502，重试成功）→ 打 tag `v1.7.0` 推 tag → CI run 47039720530，success。
+- 线上核对：Release 三个资产齐全；下载 `CloudBuddy-1.7.0-release.apk` 验
+  `versionCode 56 / versionName 1.7.0`、`CN=CloudBuddy`、SHA-256 `5929b6f4…8f90`（与 README 指纹一致）。
+  **CI 产物的 sha256 与本地构建不同**（`91e83620…` vs `9c2e06ea…`），大小却完全一致（2933188）：
+  差异只来自签名块，不是代码——AGENTS 里那条「产物 sha256 贴进说明」要按 CI 那份念，别抄本地的。
+- 记一笔对外口径：Release 地址 `https://github.com/silverwolf-lv9999/CloudBuddy/releases/tag/v1.7.0`，
+  这版是 v1.6.2 之后第一个正式发布，下次发布在它上面 +1 → `1.7.1`。
