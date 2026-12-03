@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -172,7 +174,26 @@ fun MessageRow(message: ChatMessage, showThoughts: Boolean, finalAnswer: Boolean
         }
 
         ChatRole.ASSISTANT -> Column(modifier = Modifier.fillMaxWidth()) {
-            if (message.failed) {
+            if (message.summary) {
+                // 压缩摘要：内容是对更早几十轮的概括，不是模型这一轮说的话。
+                // 用弱化底色 + 一行标签把它和正文区分开，否则用户会以为模型又讲了一遍
+                // 已经说过的事；同时也解释清楚「为什么上面的历史变少了」。
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Text(
+                            "上下文摘要 · 更早的对话已折叠成这一份（原文往上翻仍可见）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        SelectionContainer { MarkdownText(markdown = message.text, baseSize = 13f) }
+                    }
+                }
+            } else if (message.failed) {
                 // 失败 / 中断的留痕：用错误色的一小块提示，而不是当正文渲染。
                 // 它长得像模型回答的话，用户重进会话会以为模型当时说了这句话。
                 Surface(

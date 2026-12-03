@@ -45,8 +45,9 @@ android {
         // 起算，让「发布出来的版本号」和「release 序号」重新连续。
         // versionCode 不回退：它只受 Android 覆盖安装约束（必须升序），与用户看到的名字
         // 无关，退到 1.7.0 对应的 42 会让装了 1.7.14 的机器再也装不上这个包。
-        versionCode = 56
-        versionName = "1.7.0"
+        // 1.7.1：中断后能接着做（进度回放）+ 自动压缩上下文，两个名字重新同步前进。
+        versionCode = 57
+        versionName = "1.7.1"
         vectorDrawables { useSupportLibrary = true }
     }
 

@@ -53,6 +53,13 @@ data class ChatMessage(
      * 那既费 token，也会让上下文里的历史轮次越滚越胖。
      */
     val detail: String = "",
+    /**
+     * 这条是上下文压缩摘要，不是模型说过的话（见 [StoredMessage.summary]）。
+     *
+     * 界面上单独渲染成一张卡片：它长得像回答，但内容是对之前几十轮的概括，
+     * 混在正文里会让用户以为模型又讲了一遍已经说过的事。
+     */
+    val summary: Boolean = false,
 ) {
     val shownText: String get() = display.ifBlank { text }
 }

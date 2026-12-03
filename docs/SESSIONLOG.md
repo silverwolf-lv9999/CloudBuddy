@@ -253,3 +253,25 @@
   差异只来自签名块，不是代码——AGENTS 里那条「产物 sha256 贴进说明」要按 CI 那份念，别抄本地的。
 - 记一笔对外口径：Release 地址 `https://github.com/silverwolf-lv9999/CloudBuddy/releases/tag/v1.7.0`，
   这版是 v1.6.2 之后第一个正式发布，下次发布在它上面 +1 → `1.7.1`。
+
+## 2026-12-03 · 1.7.1：中断可续 + 自动压缩上下文
+
+- 用户先问「任务跑到一半退出软件，回来说继续，能接上吗」。查下来不能：模型上下文是从
+  消息流派生的（`Transcript.turnsOf`），工具行只作为 `note` 挂在**当轮回答**上；
+  他描述的场景恰好是「工具跑完、正文一个字没输出」，没有回答就没有挂载点，
+  那十几条工具行在派生时被整批丢掉，模型只看到一条孤立提问。
+  **注意：上一条回复我说「工具进度没落盘」是错的**——UI 消息其实逐条落盘了，
+  丢的是"派生给模型的那一份"。这个区别很重要：修的地方是 `turnsOf`，不是落盘。
+- 用户让看 rikkahub 怎么做。它 `ChatService.runTurn` 里每完成一步 `saveTurnCheckpoint`
+  （30 秒节流，注释直指 issue #2377「中途被杀整轮操作丢失」），取消时
+  `withContext(NonCancellable) { finishGeneration() }` 再兜一次；上下文就是消息流本身。
+  它的 429 风险靠 `compressMidTurn` + `reachesAutoCompressThreshold`（单一维度：
+  占模型 contextLength 的比例）解决。
+- 用户拍板「刚好可以把自动压缩也加上，阈值要在设置里调（轮数、上下文长度、模型输出次数）」。
+- 改动：`CompressPolicy`（三维度 + keepTurns）、`ContextBudget`（估算与切点）、
+  `CompressPrompt`（七段式中文提示词）、`ContextCompressor`（调对话自己的模型，失败返回 null）、
+  `SummaryMemory`/`appendSummary`（摘要落进消息流，`StoredMessage.summary`）、
+  `Transcript.turnsOf` 从最后一条摘要开始 + 孤儿工具补进度、`SessionAgent` 两处触发、
+  设置页开关与三个输入框、摘要渲染成弱化卡片且不挂「复制全部」。
+- 一处顺带修正：`SessionStore.trim` 超限从队首删会把摘要一路挤掉 → 改成先丢摘要之前的内容。
+- 单测 1441（base 407 / full 517 / plus 517）0 失败。版本 1.7.1 / 57（两个号重新同步）。

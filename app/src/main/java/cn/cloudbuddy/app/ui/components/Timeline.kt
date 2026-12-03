@@ -205,6 +205,9 @@ private fun finalAnswerIndex(turnMessages: List<ChatMessage>, finished: Boolean)
     val last = turnMessages[index]
     if (last.role != ChatRole.ASSISTANT) return -1
     if (last.failed || last.streaming || last.text.isBlank()) return -1
+    // 压缩摘要长得像回答，但它是「之前几十轮的概括」，不是这一轮的结论：
+    // 给它挂「复制全部」会把一份摘要当成模型刚说的话复制走。
+    if (last.summary) return -1
     return index
 }
 

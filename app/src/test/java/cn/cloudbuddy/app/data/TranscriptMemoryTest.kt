@@ -1,6 +1,7 @@
 package cn.cloudbuddy.app.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -269,6 +270,76 @@ class TranscriptMemoryTest {
         )
 
         assertTrue(Transcript.replay(stored).last().failed)
+    }
+
+    @Test
+    fun `回放从最后一条摘要开始`() {
+        val st = store()
+        st.replace(
+            "c",
+            listOf(
+                StoredMessage("1", ChatRole.USER, "老问题"),
+                StoredMessage("2", ChatRole.ASSISTANT, "老回答"),
+                StoredMessage("3", ChatRole.ASSISTANT, "## 用户目标\n摘要正文", summary = true),
+                StoredMessage("4", ChatRole.USER, "新问题"),
+                StoredMessage("5", ChatRole.ASSISTANT, "新回答"),
+            )
+        )
+        // 摘要代表它之前的全部内容：再往前回放等于把同一段历史说第二遍
+        assertEquals(
+            listOf("## 用户目标\n摘要正文", "新问题", "新回答"),
+            TranscriptMemory(st).load("c").map { it.text },
+        )
+    }
+
+    @Test
+    fun `中断在工具之后也把进度回放给模型`() {
+        val st = store()
+        st.replace(
+            "c",
+            listOf(
+                StoredMessage("1", ChatRole.USER, "把项目优化一下"),
+                StoredMessage("2", ChatRole.TOOL, "read_file a.kt", toolState = ToolState.DONE),
+                StoredMessage("3", ChatRole.TOOL, "edit_file a.kt", toolState = ToolState.DONE),
+            )
+        )
+        val turns = TranscriptMemory(st).load("c")
+        // 用户提问 + 一条「做到这里」的进度：没有它，模型只看到一条孤立提问，
+        // 只能从头再做一遍（正是「退出后发继续，接不上」的来源）
+        assertEquals(2, turns.size)
+        assertTrue(turns[0].fromUser)
+        assertFalse(turns[1].fromUser)
+        assertTrue(turns[1].note!!.contains("read_file a.kt"))
+        assertTrue(turns[1].text.contains("中断"))
+    }
+
+    @Test
+    fun `正常结束的轮次不会多补一条进度`() {
+        val st = store()
+        st.replace(
+            "c",
+            listOf(
+                StoredMessage("1", ChatRole.USER, "看看目录"),
+                StoredMessage("2", ChatRole.TOOL, "run_shell ls", toolState = ToolState.DONE),
+                StoredMessage("3", ChatRole.ASSISTANT, "目录如下……"),
+            )
+        )
+        // 工具摘要挂在回答上就够了，末尾再加一条「进度」会重复同一份工具清单
+        assertEquals(2, TranscriptMemory(st).load("c").size)
+    }
+
+    @Test
+    fun `摘要落盘后原文仍然保留`() {
+        val st = store()
+        val mem = TranscriptMemory(st)
+        mem.append("c", AgentTurn(fromUser = true, text = "很长的历史"))
+        mem.append("c", AgentTurn(fromUser = false, text = "很长的回答"))
+        mem.appendSummary("c", "摘要")
+
+        val stored = st.messages("c")
+        // 界面上往上翻要能看到原文；回放则只认摘要（见上面的用例）
+        assertEquals(3, stored.size)
+        assertTrue(stored.last().summary)
     }
 
     /** 旧版本存在 SharedPreferences 里的历史。 */

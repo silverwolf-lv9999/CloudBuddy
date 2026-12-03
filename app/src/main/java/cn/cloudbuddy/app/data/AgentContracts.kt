@@ -60,6 +60,13 @@ data class CustomModelConfig(
     val enableTools: Boolean = true,
     /** 该模型能否读图（见 [CustomModel.vision]）。true 时图片以 image_url 直发。 */
     val enableVision: Boolean = false,
+    /**
+     * 自动压缩策略（见 [CompressPolicy]）。
+     *
+     * 放在这里而不是每次现读设置：一轮对话里上下文会被拼好几次（每步工具、每次重试），
+     * 中途用户改了阈值不该让同一轮前后两次请求的上下文大小口径不一样。
+     */
+    val compress: CompressPolicy = CompressPolicy(),
 ) {
     val usable: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && modelId.isNotBlank()
 
@@ -231,6 +238,17 @@ interface AgentMemory {
         override fun save(conversationId: String, turns: List<AgentTurn>) = Unit
         override fun clear(conversationId: String) = Unit
     }
+}
+
+/**
+ * 能存「压缩摘要」的 history 实现（见 [StoredMessage.summary]）。
+ *
+ * 摘要必须落进消息流，不能只在内存里：这一轮压完、下一轮重进会话，摘要要是丢了，
+ * 模型看到的就是被截断的历史加一堆它没读过的工具输出——比不压缩更糟。
+ */
+interface SummaryMemory : AgentMemory {
+    /** 把 [text] 作为压缩摘要追加进历史；它代表之前所有内容，回放从它开始。 */
+    fun appendSummary(conversationId: String, text: String)
 }
 
 /**

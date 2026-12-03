@@ -486,6 +486,39 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putInt("custom_context_turns", value.coerceIn(1, 50)).apply()
 
     /**
+     * 自动压缩上下文的总开关。
+     *
+     * 关掉之后历史只会被 [customContextTurns] 直接截断——更早的内容**彻底**离开上下文，
+     * 不会留下摘要。长任务建议开着：本机会话每步都要重发整段上下文，不压缩迟早撞上游限流。
+     */
+    var compressEnabled: Boolean
+        get() = prefs.getBoolean("compress_enabled", true)
+        set(value) = prefs.edit().putBoolean("compress_enabled", value).apply()
+
+    /** 历史超过这么多轮就压缩成摘要；0 = 不按轮数触发。 */
+    var compressTurns: Int
+        get() = prefs.getInt("compress_turns", 20)
+        set(value) = prefs.edit().putInt("compress_turns", value.coerceIn(0, 200)).apply()
+
+    /** 回放文本超过这么多**千字符**就压缩；0 = 不按长度触发。 */
+    var compressCharsK: Int
+        get() = prefs.getInt("compress_chars_k", 40)
+        set(value) = prefs.edit().putInt("compress_chars_k", value.coerceIn(0, 1_000)).apply()
+
+    /** 单轮里模型输出的步数超过这么多就折叠较早的工具输出；0 = 不按步数触发。 */
+    var compressSteps: Int
+        get() = prefs.getInt("compress_steps", 24)
+        set(value) = prefs.edit().putInt("compress_steps", value.coerceIn(0, 200)).apply()
+
+    /** 交给 agent 的压缩策略（见 [CompressPolicy]）。 */
+    fun compressPolicy(): CompressPolicy = CompressPolicy(
+        enabled = compressEnabled,
+        turns = compressTurns,
+        chars = compressCharsK * 1_000,
+        steps = compressSteps,
+    )
+
+    /**
      * 某条本机会话实际该用的模型 ID。
      *
      * 与会话级的云端模型是**两套命名空间**：本机会话的模型 ID 是用户自己端点上的
@@ -536,6 +569,9 @@ class AppSettings(context: Context) {
             // 能力开关是模型级的：能不能调工具、能不能读图，每个模型各一份。
             enableTools = entry?.tools ?: true,
             enableVision = entry?.vision ?: false,
+            // 压缩策略是全局的：三个阈值描述的是「这台机器能承受多大的上下文」，
+            // 换模型不改变这件事。
+            compress = compressPolicy(),
         )
     }
 

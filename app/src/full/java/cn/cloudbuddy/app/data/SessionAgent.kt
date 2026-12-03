@@ -195,7 +195,9 @@ class SessionAgent(
         // 消息表：系统提示 + 历史（回放窗口）+ 本轮输入。
         val messages = ArrayList<ChatMsg>()
         messages.add(ChatMsg.System(systemPrompt()))
-        val history = memory.load(conversationId).filterNot { it.error }
+        // 开轮前先看预算：历史太长就先压成摘要，再按窗口取（见 compressHistory）。
+        var history = memory.load(conversationId).filterNot { it.error }
+        history = compressHistory(history)
         val replay = if (history.lastOrNull()?.let { it.fromUser && it.text == userText } == true) {
             history.dropLast(1)
         } else {
@@ -260,6 +262,10 @@ class SessionAgent(
             }
 
             val verdict = tracker.record(records)
+            // 单轮跑久了也要收一收：这一步的工具输出动辄几万字符，而下次请求要把
+            // 本轮全部工具结果重发一遍。只折**较早**的那几次，最近几步原样留着——
+            // 模型正在用的那几条线索不能被抽走。
+            if (ContextBudget.overSteps(config.compress, step)) foldEarlyToolOutputs(messages)
             if (verdict is ProgressTracker.Verdict.Stalled) {
                 stalled = verdict.reason
                 answer = result.content.ifBlank { answer }
@@ -523,6 +529,46 @@ class SessionAgent(
         memory.append(conversationId, turn)
     }
 
+    private suspend fun compressHistory(history: List<AgentTurn>): List<AgentTurn> {
+        val policy = config.compress
+        if (!ContextBudget.overHistory(policy, history)) return history
+        val slice = ContextBudget.slice(history, policy.keepTurns) ?: return history
+        // 没有能存摘要的实现就放弃：压了但不落盘，下一轮重进会话又要重压一遍，
+        // 等于每次开轮白花一次请求。
+        val mem = memory as? SummaryMemory ?: return history
+        val client = llm.getOrCreate { OpenAiStreamClient() }
+        val summary = ContextCompressor { client }
+            .summarize(config, slice.first, midTurn = false)
+            // 压缩失败（限流、网络、模型不听话）就照常继续：这是优化，不是必经步骤。
+            ?: return history
+        mem.appendSummary(conversationId, summary)
+        // 摘要落盘后重新派生一次：回放从最后一条摘要开始，等于那段历史已经被它替换掉了。
+        return mem.load(conversationId).filterNot { it.error }
+    }
+
+    /**
+     * 折叠本轮较早的工具输出。
+     *
+     * 不是摘要：工具输出是「模型需要时能重看」的东西，压成一段概括反而会骗它。
+     * 这里只把正文截短并标明「原有多少字符、怎么再看」——省下的是 token，
+     * 保留的是「这一步跑过什么、成没成」这个事实。
+     */
+    private fun foldEarlyToolOutputs(
+        messages: MutableList<ChatMsg>,
+        keepRecent: Int = FOLD_KEEP_RESULTS,
+    ) {
+        val toolIndexes = messages.indices.filter { messages[it] is ChatMsg.ToolResult }
+        if (toolIndexes.size <= keepRecent) return
+        for (i in toolIndexes.dropLast(keepRecent)) {
+            val result = messages[i] as? ChatMsg.ToolResult ?: continue
+            if (result.content.length <= FOLD_KEEP_CHARS) continue
+            messages[i] = result.copy(
+                content = result.content.take(FOLD_KEEP_CHARS) +
+                    "\n…（本条输出已折叠：原 ${result.content.length} 字符，需要时重新读文件或再执行一次命令）"
+            )
+        }
+    }
+
     /**
      * 只回放最近若干轮，避免上下文无限膨胀把模型打爆。
      *
@@ -551,6 +597,12 @@ class SessionAgent(
     private companion object {
         const val MAX_RETRIES = 2
         const val RETRY_BASE_MS = 800L
+
+        /** 折叠时保留最近几条工具输出不动的条数。 */
+        const val FOLD_KEEP_RESULTS = 4
+
+        /** 折叠后每条输出保留多少字符（够看清「是什么、结论是什么」）。 */
+        const val FOLD_KEEP_CHARS = 2_000
 
         /** 被用户停止时留在历史里的那句话；重进会话能看出这轮没跑完。 */
         const val INTERRUPTED = "（本轮已中断，可重新发送）"

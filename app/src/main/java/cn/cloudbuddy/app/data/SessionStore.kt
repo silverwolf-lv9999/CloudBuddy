@@ -32,6 +32,14 @@ data class StoredMessage(
     val att: String = "",
     /** 工具输出正文（只有 TOOL 消息可能有），界面点开工具行时显示。 */
     val detail: String = "",
+    /**
+     * 这条是**上下文压缩摘要**，不是模型说过的话。
+     *
+     * 回放时从最后一条摘要开始：它代表它之前的全部内容，再往前翻只会把同一段
+     * 历史说第二遍。界面上照常显示（用户往上翻还能看到原文），但不参与「最终回答」
+     * 的判定，也不该被当成模型的原话复制走。
+     */
+    val summary: Boolean = false,
 ) {
     fun toChatMessage(): ChatMessage = ChatMessage(
         id = id,
@@ -43,6 +51,7 @@ data class StoredMessage(
         display = display,
         attachments = MsgAttachment.listFromJson(att),
         detail = detail,
+        summary = summary,
     )
 
     fun encode(): JSONObject = JSONObject()
@@ -57,6 +66,7 @@ data class StoredMessage(
         .putOpt("d", display.takeIf { it.isNotBlank() })
         .putOpt("a", att.takeIf { it.isNotBlank() })
         .putOpt("x", detail.takeIf { it.isNotBlank() })
+        .putOpt("sm", true.takeIf { summary })
 
     companion object {
         fun of(message: ChatMessage, at: Long = System.currentTimeMillis()): StoredMessage =
@@ -71,6 +81,7 @@ data class StoredMessage(
                 display = message.display,
                 att = MsgAttachment.listToJson(message.attachments),
                 detail = message.detail,
+                summary = message.summary,
             )
 
         fun decode(o: JSONObject): StoredMessage? {
@@ -91,6 +102,7 @@ data class StoredMessage(
                 display = o.optString("d"),
                 att = o.optString("a"),
                 detail = o.optString("x"),
+                summary = o.optBoolean("sm", false),
             )
         }
     }
@@ -368,6 +380,13 @@ class SessionStore(
      * 或者一条没有回答的提问），用户看到的会话是残缺的，比少几轮旧消息更让人困惑。
      */
     private fun trim(list: MutableList<StoredMessage>) {
+        // 压缩摘要之前的内容对模型已经没用了（回放就从摘要开始），超限时先丢它们。
+        // 不先丢的话，摘要会被后面新消息一路挤到队首、最后被裁掉——那等于压缩白做，
+        // 回放又退回「从最早的原文开始」，上下文重新变得又长又旧。
+        val summaryAt = list.indexOfLast { it.summary }
+        if (summaryAt > 0 && list.size > maxMessages) {
+            list.subList(0, summaryAt).clear()
+        }
         while (list.size > maxMessages) {
             val firstUser = list.indexOfFirst { it.role == ChatRole.USER }
             // 从第二个提问开始保留，等于丢掉完整的第一轮。

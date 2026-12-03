@@ -300,6 +300,11 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
     var customTemperature by remember { mutableStateOf(repo.settings.customTemperature) }
     var customMaxIter by remember { mutableStateOf(repo.settings.customMaxIterations.toString()) }
     var customCtxTurns by remember { mutableStateOf(repo.settings.customContextTurns.toString()) }
+    // 自动压缩：三个阈值都是「超过就压」，填 0 表示不看这个维度。
+    var compressOn by remember { mutableStateOf(repo.settings.compressEnabled) }
+    var compressTurns by remember { mutableStateOf(repo.settings.compressTurns.toString()) }
+    var compressCharsK by remember { mutableStateOf(repo.settings.compressCharsK.toString()) }
+    var compressSteps by remember { mutableStateOf(repo.settings.compressSteps.toString()) }
     var customPrompt by remember { mutableStateOf(repo.settings.customSystemPrompt) }
     var thinkingEffort by remember { mutableStateOf(repo.settings.customThinkingEffort) }
     var thinkingStyle by remember { mutableStateOf(repo.settings.customThinkingStyle) }
@@ -608,6 +613,69 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Divider()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("自动压缩上下文", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (compressOn) "超过阈值时把较早的历史压成摘要，接着做任务"
+                                    else "关闭：更早的历史被直接丢掉，不留摘要",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = compressOn, onCheckedChange = {
+                                compressOn = it
+                                repo.settings.compressEnabled = it
+                            })
+                        }
+                        if (compressOn) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = compressTurns,
+                                    onValueChange = { v ->
+                                        compressTurns = v.filter { it.isDigit() }.take(3)
+                                        compressTurns.toIntOrNull()?.let { repo.settings.compressTurns = it }
+                                    },
+                                    label = { Text("轮数") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = compressCharsK,
+                                    onValueChange = { v ->
+                                        compressCharsK = v.filter { it.isDigit() }.take(4)
+                                        compressCharsK.toIntOrNull()?.let { repo.settings.compressCharsK = it }
+                                    },
+                                    label = { Text("千字符") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = compressSteps,
+                                    onValueChange = { v ->
+                                        compressSteps = v.filter { it.isDigit() }.take(3)
+                                        compressSteps.toIntOrNull()?.let { repo.settings.compressSteps = it }
+                                    },
+                                    label = { Text("步数") },
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Text(
+                                "三个阈值任一超过就压：轮数看跨轮累积，千字符看历史正文体积（中文按 1 字≈1 token），" +
+                                    "步数看单轮里模型来回多少次——跑到几十步时，较早的工具输出会被截短（标明原长度，" +
+                                    "需要可重读）。填 0 = 不看这个维度。摘要会写进会话，重进后模型仍然看得到。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
