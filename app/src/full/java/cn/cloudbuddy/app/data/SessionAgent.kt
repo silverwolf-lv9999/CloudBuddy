@@ -53,6 +53,11 @@ class SessionAgent(
     private val onExecuted: (String, Long, SandboxExec.Result) -> Unit = { _, _, _ -> },
     /** 流式增量：THOUGHT / ASSISTANT 逐字回调，上层做实时显示。 */
     private val onDelta: (ChatRole, String) -> Unit = { _, _ -> },
+    /**
+     * 一段新正文开始（第二参数为真表示上一段作废：整轮重来）。
+     * 上层靠它把「接着写」与「从头重说」分开，否则重试会在屏幕上留下两遍正文。
+     */
+    private val onStreamRestart: (ChatRole, Boolean) -> Unit = { _, _ -> },
     /** 本机技能库；为空表示这条 agent 不带技能（旧构造点、单测）。 */
     private val skills: LocalSkillStore? = null,
     /** 本机直连的 MCP 服务器；连接在第一次发消息时建立。 */
@@ -132,7 +137,8 @@ class SessionAgent(
         var lastError: Exception? = null
         while (attempt <= MAX_RETRIES) {
             try {
-                return runOnce(userText, imageUrls)
+                // attempt > 0 说明上一次流到一半失败了：让上层把那段半截作废，别叠成两份。
+                return runOnce(userText, imageUrls, retryOfFailedAttempt = attempt > 0)
             } catch (e: CancellationException) {
                 // 用户点停止：不是错误，原样往上抛让上层安静收尾。
                 // 但要留一条痕迹：重进这个会话时得能看出这轮是被中断的，而不是凭空少一段。
@@ -157,7 +163,12 @@ class SessionAgent(
     }
 
     /** 真正跑一轮；异常交由 [send] 决定是否重试。 */
-    private suspend fun runOnce(userText: String, imageUrls: List<String> = emptyList()): AgentReply {
+    private suspend fun runOnce(
+        userText: String,
+        imageUrls: List<String> = emptyList(),
+        /** 这是上一次失败后的重跑：上次流到一半的正文作废，屏幕上不该留两份。 */
+        retryOfFailedAttempt: Boolean = false,
+    ): AgentReply {
         val client = llm.getOrCreate { OpenAiStreamClient() }
 
         // 工具表 = 内置沙箱工具 + 技能读取 + MCP 远端工具。
@@ -211,6 +222,10 @@ class SessionAgent(
         var hitCeiling = false
 
         while (true) {
+            // 告诉上层「接下来这段正文是新的一段」。
+            // 重试时是「从头重说」，让上层覆盖上一段；工具循环推进时是「另说一段」，
+            // 让上层把上一段定稿、新的一段另起一条——两种都不能靠增量自己判断。
+            runCatching { onStreamRestart(ChatRole.ASSISTANT, retryOfFailedAttempt && step == 0) }
             val result = client.stream(
                 config, messages, toolSpecs,
                 onReasoningDelta = { seg -> runCatching { onDelta(ChatRole.THOUGHT, seg) } },
@@ -568,6 +583,7 @@ class SessionAgentHub(
         onToolEvent: (SandboxToolEvent) -> Unit,
         onExecuted: (String, Long, SandboxExec.Result) -> Unit,
         onDelta: (ChatRole, String) -> Unit,
+        onStreamRestart: (ChatRole, Boolean) -> Unit,
     ): SessionAgent {
         val existing = agents[conversationId]
         // 换会话（endpoint 变了）或改了模型配置，都必须重建：
@@ -580,6 +596,7 @@ class SessionAgentHub(
         val created = SessionAgent(
             conversationId, exec, endpoint, token, config,
             tokenRefresher, settings.agentMemory, onThought, onToolEvent, onExecuted, onDelta,
+            onStreamRestart,
             // 技能与 MCP 都在「本机模型」那一栏配置，只喂本机会话。
             // 传 getter 而不是当时的快照：用户在设置里改了配置，下一条消息就该按新的来。
             skills = settings.localSkills,

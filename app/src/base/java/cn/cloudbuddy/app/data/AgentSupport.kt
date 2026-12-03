@@ -43,6 +43,7 @@ private object CoreAgentRuntime : AgentRuntime {
         onToolEvent: (SandboxToolEvent) -> Unit,
         onExecuted: (String, Long, SandboxExec.Result) -> Unit,
         onDelta: (ChatRole, String) -> Unit,
+        onStreamRestart: (ChatRole, Boolean) -> Unit,
     ): AgentSession = unavailable
 
     override fun drop(conversationId: String) = Unit

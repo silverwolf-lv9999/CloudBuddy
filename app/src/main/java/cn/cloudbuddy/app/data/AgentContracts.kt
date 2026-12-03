@@ -332,6 +332,16 @@ interface AgentRuntime {
         onToolEvent: (SandboxToolEvent) -> Unit = {},
         onExecuted: (String, Long, SandboxExec.Result) -> Unit = { _, _, _ -> },
         onDelta: (ChatRole, String) -> Unit = { _, _ -> },
+        /**
+         * 一段新的正文要开始了。
+         *
+         * 一轮对话里模型可能分好几次说话（每次工具调用前后各一段），换个请求重试时
+         * 还会把同一段话从头再说一遍。上层只靠 [onDelta] 分不清「接着写」与「重新写」，
+         * 只能一路追加，屏幕上就会看到半截正文后面又跟一遍全文。
+         *
+         * [discardPrevious] 为 true 表示上一段作废（整轮重来了），界面上应当覆盖而不是另起一条。
+         */
+        onStreamRestart: (ChatRole, Boolean) -> Unit = { _, _ -> },
     ): AgentSession
 
     fun drop(conversationId: String)

@@ -2118,6 +2118,10 @@ class BuddyRepository(val settings: AppSettings) {
             var answerMsg: String? = null
             val thoughtBuf = StringBuilder()
             val answerBuf = StringBuilder()
+            // 下一段 ASSISTANT 增量要不要**替换**现有正文而不是追加。
+            // agent 重试一次请求时（上一次流到一半断了），服务端会把同一段话从头再说一遍；
+            // 照常追加的话屏幕上就是「半截 + 全文」，看起来像模型把话说重复了。
+            var answerReplace = false
             fun flushThought(cid: String?) {
                 if (cid == null) return
                 thoughtMsg?.let { endStreamLocal(cid, it, thoughtBuf.toString()) }
@@ -2209,20 +2213,45 @@ class BuddyRepository(val settings: AppSettings) {
                                 if (thoughtMsg == null) {
                                     thoughtMsg = pushStreamLocal(id, ChatRole.THOUGHT, delta)
                                     thoughtBuf.clear()
+                                } else {
+                                    appendStreamLocal(id, thoughtMsg!!, delta)
                                 }
                                 thoughtBuf.append(delta)
-                                thoughtMsg?.let { appendStreamLocal(id, it, delta) }
                             }
                             ChatRole.ASSISTANT -> {
                                 flushThought(id)
-                                if (answerMsg == null) {
-                                    answerMsg = pushStreamLocal(id, ChatRole.ASSISTANT, delta)
-                                    answerBuf.clear()
+                                when {
+                                    // 这一遍是"从头重说"：整段盖掉，别再拼一份。
+                                    answerReplace && answerMsg != null -> {
+                                        answerReplace = false
+                                        answerBuf.setLength(0)
+                                        setStreamLocal(id, answerMsg!!, delta)
+                                        answerBuf.append(delta)
+                                    }
+
+                                    answerMsg == null -> {
+                                        // pushStreamLocal 已把首段写进正文，这里不能再追加一次。
+                                        answerMsg = pushStreamLocal(id, ChatRole.ASSISTANT, delta)
+                                        answerBuf.clear()
+                                        answerBuf.append(delta)
+                                    }
+
+                                    else -> {
+                                        answerBuf.append(delta)
+                                        appendStreamLocal(id, answerMsg!!, delta)
+                                    }
                                 }
-                                answerBuf.append(delta)
-                                answerMsg?.let { appendStreamLocal(id, it, delta) }
                             }
                             else -> Unit
+                        }
+                    },
+                    // 一段新的正文要开始了（模型进入下一轮、或者整轮重试）。
+                    onStreamRestart = { role, discardPrevious ->
+                        if (role == ChatRole.ASSISTANT) {
+                            answerReplace = discardPrevious && answerMsg != null
+                            // 不覆盖的场合：上一段是真实说过的话，定稿它，让新的一段另起一条，
+                            // 与思考 / 工具调用按真实时间顺序在时间轴上交错。
+                            if (!discardPrevious) flushAnswer(id)
                         }
                     },
                 )
@@ -2448,6 +2477,20 @@ class BuddyRepository(val settings: AppSettings) {
         applyIfActive(id) {
             copy(messages = messages.map { m ->
                 if (m.id == msgId) m.copy(text = m.text + delta) else m
+            })
+        }
+    }
+
+    /**
+     * 整段替换一条流式消息的正文。
+     *
+     * 只用在「重试后服务端把同一段话从头再说一遍」这一种情形：这时候增量不是"下一段"，
+     * 而是"从头再来的第一段"，追加会把半截留在屏幕上。
+     */
+    private fun setStreamLocal(id: String, msgId: String, text: String) {
+        applyIfActive(id) {
+            copy(messages = messages.map { m ->
+                if (m.id == msgId) m.copy(text = text) else m
             })
         }
     }
