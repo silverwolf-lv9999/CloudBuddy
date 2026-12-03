@@ -119,6 +119,12 @@ release APK（`verify.sh` 里的证书 DN 校验通过，证明用的是正式�
 4. 发布走的顺序是：升版本号 → `bash scripts/verify.sh` 全绿 → 提交推送 → 打 tag 推 tag
    （CI 会校验 tag 与 `versionName` 一致，不一致直接失败）。跳过任何一步都会出现
    「GitHub 上的包和仓库源码对不上」。
+5. **`versionName` 与 `versionCode` 可以不同步前进，但只有一种情形**：正式 release 停了很久、
+   本地测试线把 `versionName` 涨了一串（v1.6.2 之后构建过 1.7.1→1.7.14，一个都没发），
+   这时把 `versionName` **收回到「上一个 tag 的下一个号」**（v1.6.2 → `1.7.0`），让对外口径连续；
+   `versionCode` **只增不减**、按历史最大值继续往上给（56 → 57），不跟着退。
+   理由：`versionName` 是用户看的口径，`versionCode` 只受 Android 覆盖安装约束（必须升序），
+   跟着退会让装了本地线的机器再也装不上升级包。这种收拢是**一次性动作**，收拢之后两者重新同步。
 
 ### 文档同步
 

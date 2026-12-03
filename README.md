@@ -136,7 +136,7 @@ bash scripts/verify.sh --debug   # 需要 debug 包时
 bash scripts/verify.sh --base    # 只出基础版，另支持 --full / --plus
 ```
 
-当前版本 **1.6.2**（versionCode 41，上一个正式 release 是 v1.6.1 / 40）。同一份代码出三个包，
+当前版本 **1.7.0**（versionCode 56，上一个正式 release 是 v1.6.2 / 41）。同一份代码出三个包，
 三个桌面上都叫「云伴 WorkBuddy」：
 
 | 包 | 包名 | 包含 | 装法 |
@@ -161,17 +161,21 @@ SHA-256  59:29:B6:F4:7F:2B:C4:6F:B9:F5:4B:2F:15:BD:42:C4
 **发版就是两条命令**：
 
 ```bash
-git tag v1.6.2 && git push --tags   # tag 名必须与 build.gradle.kts 的 versionName 一致，CI 会校验
+git tag v1.7.0 && git push --tags   # tag 名必须与 build.gradle.kts 的 versionName 一致，CI 会校验
 ```
 
 ### 更新日志
 
 **版本号口径**：版本号是发布序号，接在**上一个打过 tag 的 release** 后面，一次发布攒多少修复
-都只前进一位。已发布的是 `v1.4.10 → v1.4.11 → v1.4.12 → v1.5.0 → v1.5.1 → v1.6.0 → v1.6.1`，
-当前 `v1.6.2`。下面 1.5.0–1.6.6 那一段里混着**本地测试线**的编号（构建过、但从未打 tag 发布），
-编号与正式发布重号，内容已并入后续版本，只作历史记录、不要拿来对照版本。
+都只前进一位。已发布的是 `v1.4.10 → v1.4.11 → v1.4.12 → v1.5.0 → v1.5.1 → v1.6.0 → v1.6.1 → v1.6.2`，
+当前 `v1.7.0`。
 
-已通过 `:app:assembleDebug`、`367 个 JVM 单测`（其中 base 档 331）、`:app:lintDebug`（0 error），并用
+`1.7.1`–`1.7.14` 是**本地测试线**：构建过、没打 tag、从未发布，编号却一路涨。这一版把
+versionName 收回 `1.7.0`（接在 v1.6.2 后面），**versionCode 保持 56 不回退**——它只影响
+Android 覆盖安装（必须升序），退回去会让装了本地线的机器装不上正式包。
+下面 1.5.0–1.6.6 那一段里同样混着本地测试线的编号，只作历史记录、不要拿来对照版本。
+
+已通过 `:app:assembleDebug`、`1405 个 JVM 单测`（base 395 / full 505 / plus 505）、三变体 lint（0 error），并用
 `aapt2 dump badging` + `apksigner verify` 校验。1.0.1 修复了「无法选择模型」和
 「工作区打开 404」；1.0.2 修复了流式输出时顶部状态在「空闲/执行中」抖动、
 自己发出的消息重复跳动、以及会话列表全部显示「已完成」；1.0.3 加入积分余额与每日签到；

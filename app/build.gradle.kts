@@ -39,8 +39,14 @@ android {
         // （versionCode 55）。这一版换的是防重复的**判据**：不再按 item id 归段
         // （段数怎么拆是网关心情），改按文本关系判断「同一段话的另一份」。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
+        //
+        // versionName 回到 1.7.0：GitHub 上的正式 release 停在 v1.6.2，中间十几版都没发
+        // 出去，版本号却一路涨到 1.7.14——发出去就成了一个对不上的跳号。从 1.7.0 重新
+        // 起算，让「发布出来的版本号」和「release 序号」重新连续。
+        // versionCode 不回退：它只受 Android 覆盖安装约束（必须升序），与用户看到的名字
+        // 无关，退到 1.7.0 对应的 42 会让装了 1.7.14 的机器再也装不上这个包。
         versionCode = 56
-        versionName = "1.7.14"
+        versionName = "1.7.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
