@@ -35,12 +35,13 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.8
-        // （versionCode 50），这一版修的是流式正文重复显示：首段增量被写了两遍
-        // （每段开头重复两个字），加上失败重试时新一遍全文追加在旧半截之后。
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.9
+        // （versionCode 51），这一版补的是 Responses 的 `output_text.done`：
+        // 网关把开头几个字单独发 delta、其余只放在 done 里，我们没接这个事件，
+        // 正文就停在开头（用户看到的是「只剩一次、但前面两个星号」）。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 51
-        versionName = "1.7.9"
+        versionCode = 52
+        versionName = "1.7.10"
         vectorDrawables { useSupportLibrary = true }
     }
 

@@ -342,6 +342,15 @@ interface AgentRuntime {
          * [discardPrevious] 为 true 表示上一段作废（整轮重来了），界面上应当覆盖而不是另起一条。
          */
         onStreamRestart: (ChatRole, Boolean) -> Unit = { _, _ -> },
+        /**
+         * 服务端纠正了某一段的全文：**整段替换**，不是追加。
+         *
+         * 有的网关把正文拆开下发——开头几个字符走 `output_text.delta`，其余只在
+         * `output_text.done` 里给。只按增量拼，屏幕上会停在开头那几个字符
+         * （实际见到的表现：正文前面永远剩两个星号）。[text] 是本轮到目前为止
+         * 的完整正文，上层照它覆盖即可。
+         */
+        onLive: (ChatRole, String) -> Unit = { _, _ -> },
     ): AgentSession
 
     fun drop(conversationId: String)

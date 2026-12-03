@@ -131,10 +131,14 @@ class OpenAiStreamClient : java.io.Closeable {
         onReasoningDelta: (String) -> Unit = {},
         onContentDelta: (String) -> Unit = {},
         onProtocolLearned: (ApiProtocol) -> Unit = {},
+        onContentFinal: (String) -> Unit = {},
     ): ChatStreamResult {
         val requested = config.effectiveProtocol
         return try {
-            attempt(config, requested, messages, toolSpecs, onReasoningDelta, onContentDelta)
+            attempt(
+                config, requested, messages, toolSpecs,
+                onReasoningDelta, onContentDelta, onContentFinal = onContentFinal,
+            )
         } catch (e: ChatStreamException) {
             /*
              * 按服务端的**原话**纠正请求，而不是把 400 原样丢给用户。
@@ -152,7 +156,7 @@ class OpenAiStreamClient : java.io.Closeable {
                     val result = attempt(
                         config.copy(protocol = ApiProtocol.RESPONSES.key),
                         ApiProtocol.RESPONSES, messages, toolSpecs,
-                        onReasoningDelta, onContentDelta,
+                        onReasoningDelta, onContentDelta, onContentFinal = onContentFinal,
                     )
                     // 记住了下次就不用再撞一次 400。
                     runCatching { onProtocolLearned(ApiProtocol.RESPONSES) }
@@ -160,7 +164,10 @@ class OpenAiStreamClient : java.io.Closeable {
                 }
 
                 requested == ApiProtocol.RESPONSES && e.rejectsEchoedItems() ->
-                    attempt(config, ApiProtocol.RESPONSES, messages, toolSpecs, onReasoningDelta, onContentDelta, echoItems = false)
+                    attempt(
+                        config, ApiProtocol.RESPONSES, messages, toolSpecs,
+                        onReasoningDelta, onContentDelta, echoItems = false, onContentFinal = onContentFinal,
+                    )
 
                 else -> throw e
             }
@@ -176,6 +183,7 @@ class OpenAiStreamClient : java.io.Closeable {
         onReasoningDelta: (String) -> Unit,
         onContentDelta: (String) -> Unit,
         echoItems: Boolean = true,
+        onContentFinal: (String) -> Unit = {},
     ): ChatStreamResult {
         val url = config.streamUrl
         val body = when (protocol) {
@@ -196,7 +204,7 @@ class OpenAiStreamClient : java.io.Closeable {
             }
             readEvents(response) { obj ->
                 if (protocol == ApiProtocol.RESPONSES) {
-                    acc.onResponsesEvent(obj, onReasoningDelta, onContentDelta)
+                    acc.onResponsesEvent(obj, onReasoningDelta, onContentDelta, onContentFinal)
                 } else {
                     acc.onChatEvent(obj, onReasoningDelta, onContentDelta)
                 }
@@ -289,6 +297,14 @@ class OpenAiStreamClient : java.io.Closeable {
         private val content = StringBuilder()
         private val reasoning = StringBuilder()
 
+        /**
+         * 当前这段正文在 [content] 里的起点。
+         *
+         * 服务端的 `output_text.done` / message item 给的是**这一段**的全文，
+         * 而 content 是本轮所有段的累积；不记住起点就会把前一段也一起盖掉。
+         */
+        private var segStart = 0
+
         /** key 用 item_id（responses）或 index（chat），value 是累积中的一条调用。 */
         private val calls = LinkedHashMap<String, CallAcc>()
 
@@ -346,6 +362,7 @@ class OpenAiStreamClient : java.io.Closeable {
             obj: JsonObject,
             onReasoningDelta: (String) -> Unit,
             onContentDelta: (String) -> Unit,
+            onContentFinal: (String) -> Unit = {},
         ) {
             when (obj.str("type").orEmpty()) {
                 "response.output_text.delta" -> {
@@ -370,6 +387,8 @@ class OpenAiStreamClient : java.io.Closeable {
 
                 "response.output_item.added" -> {
                     val item = obj.obj("item") ?: return
+                    // 新的 message item 就是新的一段正文：记下它在累积文本里的起点。
+                    if (item.str("type") == "message") segStart = content.length
                     if (item.str("type") == "function_call") {
                         val acc = calls.getOrPut(keyOf(obj, item)) { CallAcc() }
                         acc.itemId = item.str("id").orEmpty()
@@ -412,8 +431,9 @@ class OpenAiStreamClient : java.io.Closeable {
                         }
 
                         "reasoning" -> remember(item)
-                        // 少数实现不发 output_text.delta，只在 item 里给成品：补一次。
-                        "message" -> if (content.isEmpty()) appendMessageText(item)
+                        // item 里的成品是这一段正文的权威全文：既兜底「完全不发 delta」
+                        // 的实现，也修正「delta 只漏了几个字」的实现。
+                        "message" -> reconcileMessage(item, onContentFinal)
                     }
                 }
 
@@ -423,7 +443,28 @@ class OpenAiStreamClient : java.io.Closeable {
                     if (obj.str("type") != "response.incomplete" && resp.str("status") == "incomplete") {
                         finish = "length"
                     }
-                    readFinalResponse(resp)
+                    readFinalResponse(resp, onContentFinal)
+                }
+
+                /*
+                 * 这一段的完整正文。
+                 *
+                 * 真实网关（api.xingchiapi.com）会把加粗开头的 `**` 单独当一个 delta 发出来，
+                 * 后面的正文只在 done 里给——我们以前没接这个事件，屏幕上就永远停在 `**`。
+                 * 它不是「又一份正文」，而是**同一段的最终版本**：以它为准纠正，不追加。
+                 */
+                "response.output_text.done" -> {
+                    val text = obj.str("text").orEmpty()
+                    if (text.isNotEmpty()) reconcileSegment(text, onContentFinal)
+                }
+
+                // 拒答也是正文：不接的话用户只看到前半段，后面该说的话凭空消失。
+                "response.refusal.delta" -> {
+                    val seg = obj.str("delta").orEmpty()
+                    if (seg.isNotEmpty() && !(content.isEmpty() && seg.isBlank())) {
+                        content.append(seg)
+                        runCatching { onContentDelta(seg) }
+                    }
                 }
 
                 "response.failed" -> {
@@ -444,13 +485,13 @@ class OpenAiStreamClient : java.io.Closeable {
         }
 
         /** 收尾事件里的完整 output：既是兜底（没有 delta 的实现），也是 reasoning item 的来源。 */
-        private fun readFinalResponse(resp: JsonObject) {
+        private fun readFinalResponse(resp: JsonObject, onContentFinal: (String) -> Unit = {}) {
             val output = resp["output"] as? JsonArray ?: return
             output.forEach { raw ->
                 val item = raw as? JsonObject ?: return@forEach
                 when (item.str("type")) {
                     "reasoning" -> remember(item)
-                    "message" -> if (content.isEmpty()) appendMessageText(item)
+                    "message" -> reconcileMessage(item, onContentFinal)
                     "function_call" -> {
                         val callId = item.str("call_id").orEmpty().ifBlank { item.str("id").orEmpty() }
                         if (callId.isBlank()) return@forEach
@@ -468,15 +509,41 @@ class OpenAiStreamClient : java.io.Closeable {
             resp.obj("error")?.str("message")?.takeIf { it.isNotBlank() }?.let { failure = it }
         }
 
-        private fun appendMessageText(item: JsonObject) {
+        /** 把一条 message item 的 content 拼成整段文本，再按「同一段」的规则纠正。 */
+        private fun reconcileMessage(item: JsonObject, onContentFinal: (String) -> Unit) {
             val parts = item["content"] as? JsonArray ?: return
+            val sb = StringBuilder()
             parts.forEach { raw ->
                 val part = raw as? JsonObject ?: return@forEach
                 val text = part.str("text").orEmpty()
-                // 与 delta 同一套规则：段首纯空白不进来（否则上面那个空 message
-                // 会在 item.done 时被兜底加回来）。
-                if (text.isNotEmpty() && !(content.isEmpty() && text.isBlank())) content.append(text)
+                if (text.isNotEmpty()) sb.append(text)
             }
+            if (sb.isEmpty()) return
+            reconcileSegment(sb.toString(), onContentFinal)
+        }
+
+        /**
+         * 用服务端给的「这一段全文」纠正手里已经攒下的同一段。
+         *
+         * 三种情形分开处理，混在一起就会出现用户看到的那两种怪相：
+         * - 手里是空的（服务端根本不发 delta）→ 直接补上，不重复；
+         * - 手里的比它短（delta 丢了几个字，最常见的是一开头就断）→ 以它为准补全；
+         * - 手里的比它长（done 是旧值）→ 不动，增量比它新。
+         *
+         * 段首的纯空白仍然丢掉：有的网关在正文前先发一个只有空格的 message item，
+         * 照收的话每轮回答都以空格开头。
+         */
+        private fun reconcileSegment(full: String, onContentFinal: (String) -> Unit) {
+            if (full.isEmpty()) return
+            val start = segStart.coerceIn(0, content.length)
+            val cur = content.substring(start)
+            if (cur == full) return
+            if (cur.startsWith(full)) return
+            if (start == 0 && full.isBlank()) return
+            content.setLength(start)
+            content.append(full)
+            // 已经推给界面的那段是错的：让上层整段换掉，而不是在尾巴上再补一份。
+            runCatching { onContentFinal(content.toString()) }
         }
 
         private fun remember(item: JsonObject) {

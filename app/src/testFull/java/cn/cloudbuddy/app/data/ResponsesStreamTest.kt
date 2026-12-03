@@ -85,6 +85,80 @@ class ResponsesStreamTest {
     }
 
     @Test
+    fun `delta 只发了开头时用 done 的全文补全`() = runBlocking {
+        // 真实网关（api.xingchiapi.com）的毛病：加粗的 `**` 单独当一个 delta 发出来，
+        // 正文其余部分只在 output_text.done 里给。只按增量拼，屏幕上就永远停在 `**`。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[]}}""",
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"**"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"**完整回答**"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
+        val final = mutableListOf<String>()
+        val result = OpenAiStreamClient().use {
+            it.stream(
+                cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList(),
+                onContentFinal = { full -> final += full },
+            )
+        }
+        assertEquals("**完整回答**", result.content)
+        // 界面拿到的必须是「整段替换」，不是「再追加一份」。
+        assertEquals(listOf("**完整回答**"), final)
+    }
+
+    @Test
+    fun `done 比增量短时不截断`() = runBlocking {
+        // 反过来也有可能：done 是旧值（网关先落盘再补发）。手里的增量更全就不能退回去。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"一二三"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"一"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
+        val result = OpenAiStreamClient().use {
+            it.stream(cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList())
+        }
+        assertEquals("一二三", result.content)
+    }
+
+    @Test
+    fun `每一段的 done 只纠正自己那段`() = runBlocking {
+        // 一次请求里可能有两段正文（中间夹一个 reasoning item）。第二段的 done
+        // 若把整份 content 换掉，第一段就凭空消失了。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"第一段"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"第一段"}""",
+                """{"type":"response.output_item.added","output_index":1,"item":{"type":"message","id":"m2","role":"assistant","content":[]}}""",
+                """{"type":"response.output_text.delta","item_id":"m2","output_index":1,"delta":"第二"}""",
+                """{"type":"response.output_text.done","item_id":"m2","output_index":1,"text":"第二段"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
+        val result = OpenAiStreamClient().use {
+            it.stream(cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList())
+        }
+        assertEquals("第一段第二段", result.content)
+    }
+
+    @Test
+    fun `拒答增量也当正文显示`() = runBlocking {
+        server.enqueue(
+            sse(
+                """{"type":"response.refusal.delta","item_id":"m1","output_index":0,"delta":"我不能帮忙"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
+        val result = OpenAiStreamClient().use {
+            it.stream(cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList())
+        }
+        assertEquals("我不能帮忙", result.content)
+    }
+
+    @Test
     fun `推理摘要走 reasoning 通道`() = runBlocking {
         server.enqueue(
             sse(

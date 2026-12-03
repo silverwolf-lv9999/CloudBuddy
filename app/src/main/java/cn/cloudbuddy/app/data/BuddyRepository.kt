@@ -2254,6 +2254,35 @@ class BuddyRepository(val settings: AppSettings) {
                             if (!discardPrevious) flushAnswer(id)
                         }
                     },
+                    // 服务端给了这一段的完整正文（`output_text.done`）：以它为准整段换掉。
+                    // 这不是"又流来一段"，所以不能追加——追加就是用户看到的"同一段话说两遍"。
+                    onLive = { role, full ->
+                        when (role) {
+                            ChatRole.THOUGHT -> {
+                                thoughtBuf.setLength(0)
+                                thoughtBuf.append(full)
+                                if (thoughtMsg == null) {
+                                    thoughtMsg = pushStreamLocal(id, ChatRole.THOUGHT, full)
+                                } else {
+                                    setStreamLocal(id, thoughtMsg!!, full)
+                                }
+                            }
+
+                            ChatRole.ASSISTANT -> {
+                                flushThought(id)
+                                answerReplace = false
+                                answerBuf.setLength(0)
+                                answerBuf.append(full)
+                                if (answerMsg == null) {
+                                    answerMsg = pushStreamLocal(id, ChatRole.ASSISTANT, full)
+                                } else {
+                                    setStreamLocal(id, answerMsg!!, full)
+                                }
+                            }
+
+                            else -> Unit
+                        }
+                    },
                 )
                 // 读图开着时 image/* 附件在上面已分流为 [imageAtts]，data URL 直发；
                 // 没开的走沙箱路径（上面 staged），模型按路径用工具读。

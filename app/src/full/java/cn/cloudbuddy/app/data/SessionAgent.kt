@@ -58,6 +58,12 @@ class SessionAgent(
      * 上层靠它把「接着写」与「从头重说」分开，否则重试会在屏幕上留下两遍正文。
      */
     private val onStreamRestart: (ChatRole, Boolean) -> Unit = { _, _ -> },
+    /**
+     * 服务端纠正了某一段的全文（`output_text.done` / message item）：**整段替换**，
+     * 不是追加。有的网关把正文拆成「开头几个字符走 delta、其余走 done」，
+     * 只按增量拼的话屏幕上会停在开头那几个字符（用户看到的是正文前面的两个星号）。
+     */
+    private val onLive: (ChatRole, String) -> Unit = { _, _ -> },
     /** 本机技能库；为空表示这条 agent 不带技能（旧构造点、单测）。 */
     private val skills: LocalSkillStore? = null,
     /** 本机直连的 MCP 服务器；连接在第一次发消息时建立。 */
@@ -231,6 +237,7 @@ class SessionAgent(
                 onReasoningDelta = { seg -> runCatching { onDelta(ChatRole.THOUGHT, seg) } },
                 onContentDelta = { seg -> runCatching { onDelta(ChatRole.ASSISTANT, seg) } },
                 onProtocolLearned = onProtocolLearned,
+                onContentFinal = { full -> runCatching { onLive(ChatRole.ASSISTANT, full) } },
             )
             // 这段思考想完了：定稿上层正在流式显示的思考消息。
             if (result.reasoning.isNotBlank()) runCatching { onThought(result.reasoning) }
@@ -584,6 +591,7 @@ class SessionAgentHub(
         onExecuted: (String, Long, SandboxExec.Result) -> Unit,
         onDelta: (ChatRole, String) -> Unit,
         onStreamRestart: (ChatRole, Boolean) -> Unit,
+        onLive: (ChatRole, String) -> Unit,
     ): SessionAgent {
         val existing = agents[conversationId]
         // 换会话（endpoint 变了）或改了模型配置，都必须重建：
@@ -596,7 +604,7 @@ class SessionAgentHub(
         val created = SessionAgent(
             conversationId, exec, endpoint, token, config,
             tokenRefresher, settings.agentMemory, onThought, onToolEvent, onExecuted, onDelta,
-            onStreamRestart,
+            onStreamRestart, onLive,
             // 技能与 MCP 都在「本机模型」那一栏配置，只喂本机会话。
             // 传 getter 而不是当时的快照：用户在设置里改了配置，下一条消息就该按新的来。
             skills = settings.localSkills,
