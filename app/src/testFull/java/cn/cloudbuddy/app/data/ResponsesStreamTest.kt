@@ -172,6 +172,48 @@ class ResponsesStreamTest {
     }
 
     @Test
+    fun `done 之后重发的增量不再收`() = runBlocking {
+        // 网关重试（或 done 与 delta 交错）时，同一段会再被完整发一遍。
+        // 收下来就是界面上「正文说了两遍」：一遍来自 done，一遍来自重发的增量。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[]}}""",
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"当前沙箱运行在 Linux x86_64 上。"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"当前沙箱运行在 Linux x86_64 上。"}""",
+                // 同一段重发
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"当前沙箱运行在 Linux x86_64 上。"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
+        val finals = mutableListOf<String>()
+        val result = OpenAiStreamClient().use {
+            it.stream(
+                cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList(),
+                onContentFinal = { full -> finals += full },
+            )
+        }
+        assertEquals("当前沙箱运行在 Linux x86_64 上。", result.content)
+        assertTrue(finals.all { it == "当前沙箱运行在 Linux x86_64 上。" })
+    }
+
+    @Test
+    fun `没有 started 的段也能被 done 纠正一次`() = runBlocking {
+        // 段首只发了一个 `**`，其余在 done 里；done 之后再没有增量。
+        // 这条锁住「不完全发增量」的网关不会停在开头几个字符上。
+        server.enqueue(
+            sse(
+                """{"type":"response.output_text.delta","item_id":"m1","output_index":0,"delta":"**"}""",
+                """{"type":"response.output_text.done","item_id":"m1","output_index":0,"text":"**完整回答**"}""",
+                """{"type":"response.completed","response":{"status":"completed","output":[]}}""",
+            )
+        )
+        val result = OpenAiStreamClient().use {
+            it.stream(cfg("/v1/responses"), listOf(ChatMsg.User("hi")), emptyList())
+        }
+        assertEquals("**完整回答**", result.content)
+    }
+
+    @Test
     fun `拒答增量也当正文显示`() = runBlocking {
         server.enqueue(
             sse(

@@ -35,14 +35,13 @@ android {
         applicationId = "cn.cloudbuddy.app"
         minSdk = 26
         targetSdk = 35
-        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.10
-        // （versionCode 52）。1.7.11 那版把「工具调用前说的半段」折进步骤组，
-        // 方向是错的（云端会话照常显示正文，用户要的是同一套观感），已整版回滚；
-        // 这一版回到真正的成因：done / message item 的纠正推的是整轮累积文本，
-        // 于是后一段消息以第一段全文开头——看起来就是同一段正文说了两遍。
+        // 版本号是「发布序号」，不是「改了多少次」：上一个正式 release 是 v1.7.12
+        // （versionCode 54）。这一版堵的是「正文说两遍」剩下的三个入口：
+        // done 之后重发的增量被追加、流式写入在界面旧文本上 +delta、以及
+        // 界面状态读改写竞态导致上一条迟迟不去掉打字光标。
         // 一次发布里攒多少修复都只前进一位；没打 tag 的提交不算版本。
-        versionCode = 54
-        versionName = "1.7.12"
+        versionCode = 55
+        versionName = "1.7.13"
         vectorDrawables { useSupportLibrary = true }
     }
 

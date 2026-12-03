@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -2066,9 +2067,17 @@ class BuddyRepository(val settings: AppSettings) {
      * 用户切走后，旧会话的后台 coroutine 仍会结束/报错；不判断就会把另一条
      * 会话的输入栏改成暂停、或把错误贴到人家页面上（1.3.3 实测问题 3）。
      */
+    /**
+     * 只在 [id] 仍是当前会话时改界面状态。
+     *
+     * 用 [MutableStateFlow.update] 而不是「读 _ui.value 再整体赋值」：SSE 的增量、
+     * 工具事件、思考回调来自不同线程，读改写会互相覆盖——最典型的症状是定稿时
+     * 写进去的 `streaming=false` 被另一个线程的旧快照盖回去，消息永远挂着打字光标。
+     */
     private inline fun applyIfActive(id: String?, block: AppUiState.() -> AppUiState) {
-        val current = _ui.value
-        if (id != null && current.activeId == id) _ui.value = block(current)
+        _ui.update { current ->
+            if (id != null && current.activeId == id) block(current) else current
+        }
     }
 
     /**
@@ -2220,26 +2229,22 @@ class BuddyRepository(val settings: AppSettings) {
                             }
                             ChatRole.ASSISTANT -> {
                                 flushThought(id)
-                                when {
-                                    // 这一遍是"从头重说"：整段盖掉，别再拼一份。
-                                    answerReplace && answerMsg != null -> {
+                                if (answerMsg == null) {
+                                    answerBuf.setLength(0)
+                                    answerBuf.append(delta)
+                                    // pushStreamLocal 已把首段写进正文，这里不能再追加一次。
+                                    answerMsg = pushStreamLocal(id, ChatRole.ASSISTANT, answerBuf.toString())
+                                } else {
+                                    // 重试：这一段从第一个字重新来，清掉旧的半截再接着攒。
+                                    if (answerReplace) {
                                         answerReplace = false
                                         answerBuf.setLength(0)
-                                        setStreamLocal(id, answerMsg!!, delta)
-                                        answerBuf.append(delta)
                                     }
-
-                                    answerMsg == null -> {
-                                        // pushStreamLocal 已把首段写进正文，这里不能再追加一次。
-                                        answerMsg = pushStreamLocal(id, ChatRole.ASSISTANT, delta)
-                                        answerBuf.clear()
-                                        answerBuf.append(delta)
-                                    }
-
-                                    else -> {
-                                        answerBuf.append(delta)
-                                        appendStreamLocal(id, answerMsg!!, delta)
-                                    }
+                                    answerBuf.append(delta)
+                                    // **全量覆盖**，不在界面的旧文本上 +delta。界面里的
+                                    // 文本可能已经被 done 纠正成整段全文，再往上追加就把
+                                    // 这一段又贴了一遍——用户看到的就是「正文说了两遍」。
+                                    setStreamLocal(id, answerMsg!!, answerBuf.toString())
                                 }
                             }
                             else -> Unit
@@ -2526,10 +2531,31 @@ class BuddyRepository(val settings: AppSettings) {
 
     /** 流式定稿：正文定格、去掉打字光标、整条落盘。 */
     private fun endStreamLocal(id: String, msgId: String, finalText: String) {
+        // 同一轮里两段正文一模一样：模型把同一段话又说了一遍（网关重发、或者工具
+        // 前后各说一次而内容没变）。两段都留下就是用户在屏幕上看到的「正文两遍」，
+        // 而且读起来像是客户端把消息复制了一份。留后一段（通常是完整版）。
+        var duplicateOf: String? = null
         applyIfActive(id) {
-            copy(messages = messages.map { m ->
+            val index = messages.indexOfFirst { it.id == msgId }
+            val prev = if (index > 0) {
+                messages.subList(0, index).lastOrNull {
+                    it.role == ChatRole.ASSISTANT && !it.streaming && !it.failed && it.text.isNotBlank()
+                }
+            } else null
+            if (prev != null && prev.text.trim() == finalText.trim()) duplicateOf = prev.id
+            val kept = if (duplicateOf == null) messages else messages.filterNot { it.id == duplicateOf }
+            copy(messages = kept.map { m ->
                 if (m.id == msgId) m.copy(text = finalText, streaming = false) else m
             })
+        }
+        duplicateOf?.let { dup ->
+            // 落盘那份同样只留一条：重进会话不该又变回两遍。
+            runCatching {
+                settings.sessionStore.replace(
+                    id,
+                    settings.sessionStore.messages(id).filterNot { it.id == dup },
+                )
+            }
         }
         runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = finalText) } }
     }

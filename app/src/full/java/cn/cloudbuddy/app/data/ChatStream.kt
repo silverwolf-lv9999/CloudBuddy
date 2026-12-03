@@ -311,6 +311,15 @@ class OpenAiStreamClient : java.io.Closeable {
         /** 当前正在写的那段。delta 不带 item_id 时靠它归位。 */
         private var curSeg = ""
 
+        /**
+         * 已经拿到权威全文的段。
+         *
+         * `output_text.done` / message item 给的就是这一段完整内容；此后再来同段的
+         * `output_text.delta` 只可能是重发（网关重试、或者 done 与 delta 交错），
+         * 收下就会把整段又贴一遍。以完成事件为准，是这里唯一的判断依据。
+         */
+        private val finalized = HashSet<String>()
+
         /** key 用 item_id（responses）或 index（chat），value 是累积中的一条调用。 */
         private val calls = LinkedHashMap<String, CallAcc>()
 
@@ -373,11 +382,15 @@ class OpenAiStreamClient : java.io.Closeable {
             when (obj.str("type").orEmpty()) {
                 "response.output_text.delta" -> {
                     val delta = obj.str("delta").orEmpty()
-                    // 段首的纯空白丢掉。实测的网关（api.xingchiapi.com）在正文前
-                    // 先发一个只含空格的 message item，照收的话每轮回答都以空格开头；
-                    // 正文中间的空行不受影响。
-                    if (delta.isNotEmpty() && !(content.isEmpty() && delta.isBlank())) {
-                        appendSegment(segKey(obj), delta, onContentDelta)
+                    val key = segKey(obj)
+                    // 这一段已经有全文了：后面的增量是重发，丢掉。
+                    if (key in finalized) {
+                        curSeg = key
+                    } else if (delta.isNotEmpty() && !(content.isEmpty() && delta.isBlank())) {
+                        // 段首的纯空白丢掉。实测的网关（api.xingchiapi.com）在正文前
+                        // 先发一个只含空格的 message item，照收的话每轮回答都以空格开头；
+                        // 正文中间的空行不受影响。
+                        appendSegment(key, delta, onContentDelta)
                     }
                 }
 
@@ -556,6 +569,8 @@ class OpenAiStreamClient : java.io.Closeable {
          */
         private fun reconcileSegment(key: String, full: String, onContentFinal: (String) -> Unit) {
             if (full.isEmpty()) return
+            // 这一段到此为止：之后再来的增量不再收（见 [finalized]）。
+            finalized += key
             if (curSeg.isEmpty()) curSeg = key
             val seg = segments.getOrPut(key) { StringBuilder() }
             val cur = seg.toString()
