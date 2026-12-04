@@ -19,23 +19,23 @@ class ContextBudgetTest {
 
     @Test
     fun `关闭时任何阈值都不触发`() {
-        val policy = CompressPolicy(enabled = false, turns = 1, chars = 1, steps = 1)
+        val policy = CompressPolicy(enabled = false, turns = 1, chars = 1, outputs = 1)
         val long = turns(true to "问", false to "x".repeat(10_000))
         assertFalse(ContextBudget.overHistory(policy, long))
-        assertFalse(ContextBudget.overSteps(policy, 99))
+        assertFalse(ContextBudget.overOutputs(policy, 99))
     }
 
     @Test
     fun `三个维度全填 0 等于不压缩`() {
-        val policy = CompressPolicy(turns = 0, chars = 0, steps = 0)
+        val policy = CompressPolicy(turns = 0, chars = 0, outputs = 0)
         assertTrue(policy.inert)
         assertFalse(ContextBudget.overHistory(policy, turns(false to "x".repeat(99_999))))
-        assertFalse(ContextBudget.overSteps(policy, 999))
+        assertFalse(ContextBudget.overOutputs(policy, 999))
     }
 
     @Test
     fun `按轮数触发`() {
-        val policy = CompressPolicy(turns = 3, chars = 0, steps = 0)
+        val policy = CompressPolicy(turns = 3, chars = 0, outputs = 0)
         val three = turns(
             true to "a", false to "A",
             true to "b", false to "B",
@@ -47,7 +47,7 @@ class ContextBudgetTest {
 
     @Test
     fun `按字符数触发`() {
-        val policy = CompressPolicy(turns = 0, chars = 1_000, steps = 0)
+        val policy = CompressPolicy(turns = 0, chars = 1_000, outputs = 0)
         assertFalse(ContextBudget.overHistory(policy, turns(true to "短", false to "也短")))
         assertTrue(
             ContextBudget.overHistory(
@@ -58,11 +58,23 @@ class ContextBudgetTest {
     }
 
     @Test
-    fun `按步数触发`() {
-        val policy = CompressPolicy(turns = 0, chars = 0, steps = 10)
-        assertFalse(ContextBudget.overSteps(policy, 9))
-        assertTrue(ContextBudget.overSteps(policy, 10))
-        assertTrue(ContextBudget.overSteps(policy, 11))
+    fun `按模型输出次数触发`() {
+        // 数的是「调了几次模型」，不是「执行了几个步骤」：中转站按前者限流。
+        val policy = CompressPolicy(turns = 0, chars = 0, outputs = 100)
+        assertFalse(ContextBudget.overOutputs(policy, 99))
+        assertTrue(ContextBudget.overOutputs(policy, 100))
+        assertTrue(ContextBudget.overOutputs(policy, 101))
+    }
+
+    @Test
+    fun `输出次数到点后整体压缩，一段原文都不留`() {
+        val history = turns(
+            true to "问题一", false to "答一",
+            true to "问题二", false to "答二",
+        )
+        val whole = ContextBudget.slice(history, keepTurns = 0)!!
+        assertEquals(history, whole.first)
+        assertTrue(whole.second.isEmpty())
     }
 
     @Test

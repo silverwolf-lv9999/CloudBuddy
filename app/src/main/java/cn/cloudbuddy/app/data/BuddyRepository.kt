@@ -2115,6 +2115,12 @@ class BuddyRepository(val settings: AppSettings) {
             _events.tryEmit("上一轮还没收尾，消息未发送：可稍候，或点停止后再发")
             return
         }
+        // `/compact` 是本地命令：不发给模型，也不在历史里留一条「用户说 /compact」。
+        // 放在这些守卫之后：正在跑的时候压历史，会把正在用的上下文抽走。
+        if (SlashCommand.isCompact(prompt, attachments.isNotEmpty())) {
+            compactLocal(currentId)
+            return
+        }
         _ui.value = _ui.value.copy(sending = true, error = null, ask = null)
         val targetId = currentId
 
@@ -2368,6 +2374,58 @@ class BuddyRepository(val settings: AppSettings) {
         }
         // 会话还没建出来时也要能停：先挂在 pending 上，建完再迁走。
         if (targetId == null) pendingCustomJob = job else customJobs[targetId] = job
+    }
+
+    /**
+     * 执行 `/compact`：把这条会话的历史整体压成一份摘要。
+     *
+     * 与自动压缩的区别只有触发方式——整段压掉、不留尾巴，压完把模型调用计数归零。
+     * 用户敲这条命令，通常是已经撞上中转站「一个会话最多输出 N 次」的限制，
+     * 想把上下文清成最短再接着做。
+     */
+    private fun compactLocal(id: String?) {
+        if (id == null) {
+            _events.tryEmit("这个会话还没有对话，没有可压缩的内容")
+            return
+        }
+        val cfg = settings.customModel(id)
+        _ui.value = _ui.value.copy(sending = true, error = null)
+        val job = scope.launch {
+            val result = runCatching { customAgents.compact(id, cfg) }
+                .getOrElse { CompactResult(false, reason = readable(it)) }
+            if (result.ok) {
+                pushSummaryCard(id, result.summary)
+                _events.tryEmit("已把上面的历史压成一份摘要（${result.summary.length} 字符）")
+                applyIfActive(id) { copy(state = TurnState.IDLE) }
+            } else {
+                // failed=true：这句是我们说的，不是模型说的，回放时不该被当成它的回答。
+                pushLocal(id, ChatRole.ASSISTANT, "压缩没有完成：${result.reason}", failed = true)
+                _events.tryEmit("压缩没有完成：${result.reason}")
+                // 不置 FAILED：失败卡片已经把话说清楚了，再让输入栏进入「失败可重试」
+                // 反而误导——这里没有一条可重试的提问，重试会重发上一条完全不相干的话。
+                applyIfActive(id) { copy(state = TurnState.IDLE) }
+            }
+            applyIfActive(id) { copy(sending = false) }
+        }
+        customJobs[id] = job
+    }
+
+    /**
+     * 把摘要卡推上界面。**只进界面，不进消息流**。
+     *
+     * 摘要本身已经由 agent 写进消息流了（见 [SummaryMemory.appendSummary]）；
+     * 这里再写一次，就是屏幕上两张卡、重进会话还是两份。
+     */
+    private fun pushSummaryCard(id: String, text: String) {
+        val msg = ChatMessage(
+            id = "local-sum-" + System.nanoTime(),
+            role = ChatRole.ASSISTANT,
+            text = text,
+            summary = true,
+            // 不属于任何一轮：收尾对账（按 turn 捞消息）不该把它算进去。
+            turn = -1,
+        )
+        applyIfActive(id) { copy(messages = messages + msg) }
     }
 
     /**

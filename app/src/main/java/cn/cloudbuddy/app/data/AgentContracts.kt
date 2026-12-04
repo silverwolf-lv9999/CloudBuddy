@@ -194,6 +194,15 @@ data class AgentTurn(
     val display: String = "",
     val note: String? = null,
     val error: Boolean = false,
+    /**
+     * 这是一份压缩摘要，不是模型当时说过的话。
+     *
+     * 必须标出来：回放窗口会把开头那些不是提问的消息丢掉（免得模型看到一条
+     * 孤零零的回答、以为自己刚说完话没人接），而摘要恰好既不是提问、又必须留下——
+     * 它代表的是前面几十轮。不标这一位，压缩等于白压：摘要在回放时被裁掉，
+     * 模型看到的还是那段被压之前的残史。
+     */
+    val summary: Boolean = false,
 )
 
 /**
@@ -260,6 +269,19 @@ interface SummaryMemory : AgentMemory {
 data class AgentReply(
     val answer: String,
     val toolNotes: List<String> = emptyList(),
+)
+
+/**
+ * 手动压缩（`/compact`）的结果。
+ *
+ * [summary] 只在成功时非空：它就是替换掉上面那段历史的那份摘要。
+ * [reason] 是失败原因，直接给用户看——「为什么没压成」必须说清楚，
+ * 否则用户点了半天以为压过了，下一条又撞上限。
+ */
+data class CompactResult(
+    val ok: Boolean,
+    val summary: String = "",
+    val reason: String = "",
 )
 
 /**
@@ -376,6 +398,21 @@ interface AgentRuntime {
     fun drop(conversationId: String)
 
     fun clear()
+
+    /**
+     * 手动把这条会话的历史整体压成一份摘要（用户输入 `/compact` 时调用）。
+     *
+     * 与自动压缩的区别只有触发方式：**不压早期、留尾巴，而是整段压掉**，
+     * 压完把模型调用计数归零。用户主动敲这个命令，通常是已经撞到中转站的
+     * 「输出次数」上限、想把上下文清成最短再继续。
+     *
+     * 不需要沙箱：压缩只是「拿历史问一次模型」，和会话里有没有可用沙箱无关——
+     * 沙箱恰好挂掉的时候，用户仍然应该能压一次再换个会话继续。
+     *
+     * 默认实现给基础版：那里没有本机引擎，回一句能看懂的话，不抛异常。
+     */
+    suspend fun compact(conversationId: String, config: CustomModelConfig): CompactResult =
+        CompactResult(false, reason = "当前版本不支持本机模型的上下文压缩")
 
     /**
      * 用最小请求验证自定义模型配置是否可用。

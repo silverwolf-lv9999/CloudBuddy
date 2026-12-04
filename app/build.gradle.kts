@@ -46,8 +46,10 @@ android {
         // versionCode 不回退：它只受 Android 覆盖安装约束（必须升序），与用户看到的名字
         // 无关，退到 1.7.0 对应的 42 会让装了 1.7.14 的机器再也装不上这个包。
         // 1.7.1：中断后能接着做（进度回放）+ 自动压缩上下文，两个名字重新同步前进。
-        versionCode = 57
-        versionName = "1.7.1"
+        // 1.7.2：压缩的第三档从「单轮步数」换成「模型输出次数」（中转站按会话限制的是
+        // 请求次数），到点整体压缩并清零；新增 `/compact` 手动命令。
+        versionCode = 58
+        versionName = "1.7.2"
         vectorDrawables { useSupportLibrary = true }
     }
 

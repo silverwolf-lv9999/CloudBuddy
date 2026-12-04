@@ -100,6 +100,7 @@ import cn.cloudbuddy.app.data.AskQuestion
 import cn.cloudbuddy.app.data.BuddyRepository
 import cn.cloudbuddy.app.data.Edition
 import cn.cloudbuddy.app.data.PendingAttachment
+import cn.cloudbuddy.app.data.SlashCommand
 import cn.cloudbuddy.app.data.TurnState
 import cn.cloudbuddy.app.ui.components.ChatItem
 import cn.cloudbuddy.app.ui.components.MessageRow
@@ -818,6 +819,17 @@ private fun Composer(
                     }
                 }
             }
+        }
+
+        // 输入以 `/` 开头时给一条命令提示：`/compact` 不发给模型，是本地把历史压成摘要。
+        // 不给提示的话，这条命令等于不存在——用户不会去猜它。
+        if (value.trimStart().startsWith("/")) {
+            Text(
+                SlashCommand.HINT,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
 
         // 抄 rikkahub 的输入容器：圆角 Surface + 细边框，输入框透明无下划线，底部一行工具按钮 + 圆形发送键。

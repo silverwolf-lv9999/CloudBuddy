@@ -304,7 +304,7 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
     var compressOn by remember { mutableStateOf(repo.settings.compressEnabled) }
     var compressTurns by remember { mutableStateOf(repo.settings.compressTurns.toString()) }
     var compressCharsK by remember { mutableStateOf(repo.settings.compressCharsK.toString()) }
-    var compressSteps by remember { mutableStateOf(repo.settings.compressSteps.toString()) }
+    var compressOutputs by remember { mutableStateOf(repo.settings.compressOutputs.toString()) }
     var customPrompt by remember { mutableStateOf(repo.settings.customSystemPrompt) }
     var thinkingEffort by remember { mutableStateOf(repo.settings.customThinkingEffort) }
     var thinkingStyle by remember { mutableStateOf(repo.settings.customThinkingStyle) }
@@ -657,12 +657,12 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                                     modifier = Modifier.weight(1f)
                                 )
                                 OutlinedTextField(
-                                    value = compressSteps,
+                                    value = compressOutputs,
                                     onValueChange = { v ->
-                                        compressSteps = v.filter { it.isDigit() }.take(3)
-                                        compressSteps.toIntOrNull()?.let { repo.settings.compressSteps = it }
+                                        compressOutputs = v.filter { it.isDigit() }.take(5)
+                                        compressOutputs.toIntOrNull()?.let { repo.settings.compressOutputs = it }
                                     },
-                                    label = { Text("步数") },
+                                    label = { Text("输出次数") },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                     modifier = Modifier.weight(1f)
@@ -670,8 +670,10 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                             }
                             Text(
                                 "三个阈值任一超过就压：轮数看跨轮累积，千字符看历史正文体积（中文按 1 字≈1 token），" +
-                                    "步数看单轮里模型来回多少次——跑到几十步时，较早的工具输出会被截短（标明原长度，" +
-                                    "需要可重读）。填 0 = 不看这个维度。摘要会写进会话，重进后模型仍然看得到。",
+                                    "这两个只压较早的部分、留最近几轮原文；输出次数数的是「这个会话里模型被调用了多少次」" +
+                                    "（不是执行了几个步骤）——不少中转站按「一个会话最多输出 N 次」限流，到点就把上面" +
+                                    "整段历史压成一份摘要，一段原文都不留。填 0 = 不看这个维度。" +
+                                    "随时也可以输入 /compact 手动压一次。摘要会写进会话，重进后模型仍然看得到。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

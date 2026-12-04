@@ -505,17 +505,25 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("compress_chars_k", 40)
         set(value) = prefs.edit().putInt("compress_chars_k", value.coerceIn(0, 1_000)).apply()
 
-    /** 单轮里模型输出的步数超过这么多就折叠较早的工具输出；0 = 不按步数触发。 */
-    var compressSteps: Int
-        get() = prefs.getInt("compress_steps", 24)
-        set(value) = prefs.edit().putInt("compress_steps", value.coerceIn(0, 200)).apply()
+    /**
+     * 会话里累计「模型输出次数」到多少就**整体**压缩一次；0 = 不按次数触发。
+     *
+     * 口径跟着中转站走：它们限制的是「一个会话能输出多少次」，不是「执行几个步骤」。
+     * 默认 100 就是这类限制最常见的那个数。
+     */
+    var compressOutputs: Int
+        get() = prefs.getInt("compress_outputs", 100)
+        set(value) = prefs.edit().putInt("compress_outputs", value.coerceIn(0, 10_000)).apply()
+
+    /** 会话内模型调用次数的计数器（见 [OutputMeter]），跨轮、跨进程累积。 */
+    val outputMeter: OutputMeter = PrefsOutputMeter(prefs)
 
     /** 交给 agent 的压缩策略（见 [CompressPolicy]）。 */
     fun compressPolicy(): CompressPolicy = CompressPolicy(
         enabled = compressEnabled,
         turns = compressTurns,
         chars = compressCharsK * 1_000,
-        steps = compressSteps,
+        outputs = compressOutputs,
     )
 
     /**

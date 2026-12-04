@@ -159,6 +159,60 @@ class SessionAgentPersistenceTest {
         assertEquals(listOf(ChatRole.ASSISTANT to false), restarts)
     }
 
+    @Test
+    fun `压缩摘要一定回放进上下文，不会被当成孤零零的回答裁掉`() = runBlocking {
+        // 摘要是一条 assistant 记录，而回放窗口会把开头「不是提问」的消息丢掉
+        // （免得模型看到一条没人接的回答）。摘要若不特殊对待就会被裁掉：
+        // 压缩白做，模型看到的还是压之前那段残史。
+        server.enqueue(answer("接着改"))
+        val memory = FakeMemory()
+        memory.save(
+            "conv-persist",
+            listOf(
+                AgentTurn(fromUser = false, text = "前面几十轮的要点：README 要改成中英对照", summary = true),
+                AgentTurn(fromUser = true, text = "上一问"),
+                AgentTurn(fromUser = false, text = "上一答"),
+            ),
+        )
+
+        agent(memory).send("接着改")
+
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue("摘要必须出现在请求体里，实际=$body", body.contains("README 要改成中英对照"))
+    }
+
+    @Test
+    fun `模型输出次数到点后整体压缩，并把计数清零`() = runBlocking {
+        // 中转站按「一个会话最多输出 N 次」限流，数的是**调了几次模型**。
+        // 到点之后要的是最短的上下文，所以不是「压早期、留最近几轮」，而是整段压掉。
+        val memory = FakeSummaryMemory()
+        memory.save(
+            "conv-persist",
+            listOf(
+                AgentTurn(fromUser = true, text = "把 README 改成中英对照"),
+                AgentTurn(fromUser = false, text = "改好了"),
+            ),
+        )
+        val meter = OutputMeter.Memory()
+        repeat(100) { meter.bump("conv-persist") }
+        // 第一个响应是压缩请求的，第二个才是这一轮真正的回答。
+        server.enqueue(answer("前面几十轮的要点：README 已改成中英对照"))
+        server.enqueue(answer("继续改第二章"))
+
+        val reply = agent(memory, meter = meter).send("继续")
+
+        assertEquals("继续改第二章", reply.answer)
+        assertEquals(1, memory.saved.count { it.summary })
+        // 摘要代表它之前的一切：派生出来的历史必须从它开始。
+        assertTrue(memory.load("conv-persist").first().summary)
+        // 压完清零：从这一轮自己的调用重新数（1 = 这一轮的请求），
+        // 否则下一条消息立刻又压一次，白花一次请求。
+        assertEquals(1, meter.count("conv-persist"))
+        server.takeRequest()
+        val second = server.takeRequest().body.readUtf8()
+        assertTrue("压完之后的请求要带上摘要，实际=$second", second.contains("README 已改成中英对照"))
+    }
+
     private fun countOf(body: String, word: String): Int =
         Regex(Regex.escape(word)).findAll(body).count()
 
@@ -180,6 +234,7 @@ class SessionAgentPersistenceTest {
         onThought: (String) -> Unit = {},
         onDelta: (ChatRole, String) -> Unit = { _, _ -> },
         onStreamRestart: (ChatRole, Boolean) -> Unit = { _, _ -> },
+        meter: OutputMeter = OutputMeter.None,
     ): SessionAgent {
         val base = server.url("/").toString().trimEnd('/')
         return SessionAgent(
@@ -193,10 +248,34 @@ class SessionAgentPersistenceTest {
                 modelId = "deepseek-chat",
             ),
             memory = memory,
+            outputs = meter,
             onThought = onThought,
             onDelta = onDelta,
             onStreamRestart = onStreamRestart,
         )
+    }
+
+    /** 能存摘要的历史：压缩走的是 [SummaryMemory.appendSummary]。 */
+    private class FakeSummaryMemory : SummaryMemory {
+        var saved: List<AgentTurn> = emptyList()
+
+        override fun load(conversationId: String): List<AgentTurn> {
+            // 与 TranscriptMemory 一致：回放从最后一条摘要开始。
+            val from = saved.indexOfLast { it.summary }
+            return if (from >= 0) saved.subList(from, saved.size).toList() else saved.toList()
+        }
+
+        override fun save(conversationId: String, turns: List<AgentTurn>) {
+            saved = turns.toList()
+        }
+
+        override fun clear(conversationId: String) {
+            saved = emptyList()
+        }
+
+        override fun appendSummary(conversationId: String, text: String) {
+            saved = saved + AgentTurn(fromUser = false, text = text, summary = true)
+        }
     }
 
     /** 只存在于内存里的历史，方便断言落盘时机。 */

@@ -43,7 +43,7 @@ object Transcript {
                     val note = if (!noted && tools.isNotEmpty()) tools.joinToString("；") else null
                     if (note != null) tools.clear()
                     noted = true
-                    out.add(AgentTurn(fromUser = false, text = m.text, note = note))
+                    out.add(AgentTurn(fromUser = false, text = m.text, note = note, summary = m.summary))
                 }
 
                 ChatRole.TOOL -> {

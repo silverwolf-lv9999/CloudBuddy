@@ -11,13 +11,19 @@ package cn.cloudbuddy.app.data
  *
  * ## 三个阈值分别管什么
  *
- * | 维度 | 什么时候用 | 调大了会怎样 |
+ * | 维度 | 什么时候用 | 触发后怎么压 |
  * | --- | --- | --- |
- * | [turns] 轮数 | 长会话跨轮累积（今天问一句、明天接着问） | 历史更连贯，但每轮都在为旧内容付 token |
- * | [chars] 上下文长度 | 单轮里工具输出把上下文撑爆（读文件、跑构建） | 能扛住更大的单次任务，撞限流的概率也更高 |
- * | [steps] 输出次数 | 一轮里模型来回几十步，中途就该收一收 | 少压几次、更连贯，但每步都更贵 |
+ * | [turns] 轮数 | 长会话跨轮累积（今天问一句、明天接着问） | 压早期，留最近 [keepTurns] 轮原文 |
+ * | [chars] 上下文长度 | 单轮里工具输出把上下文撑爆（读文件、跑构建） | 同上 |
+ * | [outputs] 模型输出次数 | 中转站按「一个会话最多输出 N 次」限流 | **整体**压成一份摘要，一段原文都不留 |
  *
  * 三者**任一**触发就压缩；填 0 表示不看这个维度。
+ *
+ * 第三档单独说：它数的不是「执行了几个步骤」，而是**这个会话里模型被调用了多少次**。
+ * 两者接近但不等价——一次工具调用会带来一次新的模型请求，而重试、压缩自己
+ * 各算各的。中转站限制的是后者，所以判据也就得用后者。到点之后不是「压早期留最近」，
+ * 而是把上面整段历史压成一份摘要：这时候要的是**新的、最短的上下文**，
+ * 留几轮原文等于把刚数满的那一段又带上路。
  *
  * ## 与 [CustomModelConfig.contextTurns] 的区别
  *
@@ -31,13 +37,19 @@ data class CompressPolicy(
     val turns: Int = 20,
     /** 回放文本超过这么多字符就压缩（中文按 1 字≈1 token 估）；0 表示不按长度触发。 */
     val chars: Int = 40_000,
-    /** 单轮里模型输出的步数（一次工具调用算一步）超过这么多就压缩；0 表示不按步数触发。 */
-    val steps: Int = 24,
-    /** 压缩时保留最近几轮原文：全压会让模型连「刚才说到哪」都不知道。 */
+    /**
+     * 会话累计的「模型输出次数」超过这么多就**整体**压缩；0 表示不按次数触发。
+     *
+     * 数的是**调了几次模型**，不是执行了几个步骤：中转站的限制通常写成
+     * 「一个会话最多输出 100 次」，指的是请求数。默认 100 与这类限制对齐——
+     * 到了就把上面的历史整体换成摘要，从一份最短的上下文接着做。
+     */
+    val outputs: Int = 100,
+    /** 压缩时保留最近几轮原文：全压会让模型连「刚才说到哪」都不知道。0 = 一段不留。 */
     val keepTurns: Int = 2,
 ) {
     /** 三个维度全关，等于不压缩。 */
-    val inert: Boolean get() = turns <= 0 && chars <= 0 && steps <= 0
+    val inert: Boolean get() = turns <= 0 && chars <= 0 && outputs <= 0
 }
 
 /**
@@ -67,17 +79,26 @@ object ContextBudget {
         return false
     }
 
-    /** 单轮中途是否该压了（[step] 是这一轮已经执行的工具步数）。 */
-    fun overSteps(policy: CompressPolicy, step: Int): Boolean =
-        policy.enabled && policy.steps > 0 && step >= policy.steps
+    /**
+     * 会话里累计调了多少次模型，是否已经到该「整体压一次」的程度。
+     *
+     * [spent] 由上层持久化（换进程、退软件都接着数）：这个数只有在跨轮累积时才有意义，
+     * 每次启动都从 0 开始数，等于永远数不到 100。
+     */
+    fun overOutputs(policy: CompressPolicy, spent: Int): Boolean =
+        policy.enabled && policy.outputs > 0 && spent >= policy.outputs
 
     /**
-     * 挑出要被摘要替换的那一段：留下最近 [CompressPolicy.keepTurns] 轮，
+     * 挑出要被摘要替换的那一段：留下最近 [keepTurns] 轮，
      * 更早的全部压掉；切点必须落在**提问**上，否则留下的第一条是孤零零的回答。
+     *
+     * [keepTurns] <= 0 表示**整体压缩**（输出次数到点时的做法）：整段历史都换成摘要，
+     * 一段原文都不留——这时候要的是最短的上下文，留尾巴等于把刚数满的那段又带上路。
      */
     fun slice(turns: List<AgentTurn>, keepTurns: Int): Pair<List<AgentTurn>, List<AgentTurn>>? {
         if (turns.isEmpty()) return null
-        val keep = (keepTurns.coerceAtLeast(1) * 2).coerceAtMost(turns.size - 1)
+        if (keepTurns <= 0) return turns to emptyList()
+        val keep = (keepTurns * 2).coerceAtMost(turns.size - 1)
         if (keep <= 0) return null
         var cut = turns.size - keep
         // 往前挪到最近的提问：留下的那截必须从用户说话开始。

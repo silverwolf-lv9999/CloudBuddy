@@ -44,6 +44,13 @@ class SessionAgent(
     private val tokenRefresher: suspend () -> String? = { null },
     private val memory: AgentMemory = AgentMemory.None,
     /**
+     * 会话里模型被调用了几次的计数（见 [OutputMeter]）。
+     *
+     * 存的是「调了几次模型」，不是「执行了几个步骤」：中转站限制的口径是前者，
+     * 到点之后要把整段历史压成一份摘要（见 [CompressPolicy.outputs]）。
+     */
+    private val outputs: OutputMeter = OutputMeter.None,
+    /**
      * 一段思考想完时的回调（一次流式请求一段；工具循环里可能有多段）。
      * 上层用它把思考消息定稿。不思考的模型不会触发。
      */
@@ -230,6 +237,8 @@ class SessionAgent(
         var hitCeiling = false
 
         while (true) {
+            // 数一次「模型输出」：中转站按这个数限流，到点了 compressHistory 会整体压一次。
+            outputs.bump(conversationId)
             // 告诉上层「接下来这段正文是新的一段」。
             // 重试时是「从头重说」，让上层覆盖上一段；工具循环推进时是「另说一段」，
             // 让上层把上一段定稿、新的一段另起一条——两种都不能靠增量自己判断。
@@ -265,7 +274,10 @@ class SessionAgent(
             // 单轮跑久了也要收一收：这一步的工具输出动辄几万字符，而下次请求要把
             // 本轮全部工具结果重发一遍。只折**较早**的那几次，最近几步原样留着——
             // 模型正在用的那几条线索不能被抽走。
-            if (ContextBudget.overSteps(config.compress, step)) foldEarlyToolOutputs(messages)
+            //
+            // 触发点固定，不跟设置里的三个压缩阈值走：那三个数管的是**上下文总量**，
+            // 用户把它调大是为了少压几次历史，不该顺带让单轮里的工具输出无限膨胀。
+            if (step >= FOLD_FROM_STEP) foldEarlyToolOutputs(messages)
             if (verdict is ProgressTracker.Verdict.Stalled) {
                 stalled = verdict.reason
                 answer = result.content.ifBlank { answer }
@@ -529,10 +541,21 @@ class SessionAgent(
         memory.append(conversationId, turn)
     }
 
+    /**
+     * 开轮前按预算压缩历史。
+     *
+     * 两个触发来源，压法不同：
+     * - **模型调用次数到点**（[CompressPolicy.outputs]）：整段历史都压成摘要，一段原文都不留。
+     *   中转站限制的是「这个会话还能输出几次」，这时候要的是最短的上下文——
+     *   留几轮原文等于把刚数满的那一段又带上路。
+     * - **轮数 / 长度超了**：只压早期，留最近 [CompressPolicy.keepTurns] 轮原文，
+     *   让模型知道「刚才说到哪」。
+     */
     private suspend fun compressHistory(history: List<AgentTurn>): List<AgentTurn> {
         val policy = config.compress
-        if (!ContextBudget.overHistory(policy, history)) return history
-        val slice = ContextBudget.slice(history, policy.keepTurns) ?: return history
+        val whole = ContextBudget.overOutputs(policy, outputs.count(conversationId))
+        if (!whole && !ContextBudget.overHistory(policy, history)) return history
+        val slice = ContextBudget.slice(history, if (whole) 0 else policy.keepTurns) ?: return history
         // 没有能存摘要的实现就放弃：压了但不落盘，下一轮重进会话又要重压一遍，
         // 等于每次开轮白花一次请求。
         val mem = memory as? SummaryMemory ?: return history
@@ -542,6 +565,9 @@ class SessionAgent(
             // 压缩失败（限流、网络、模型不听话）就照常继续：这是优化，不是必经步骤。
             ?: return history
         mem.appendSummary(conversationId, summary)
+        // 压完才清零：上面那一整段已经被这份摘要替代，从现在起算的是新的一段上下文。
+        // 失败时**不**清零——下一轮还会再试，总比一直挂着超高计数继续请求要好。
+        if (whole) outputs.reset(conversationId)
         // 摘要落盘后重新派生一次：回放从最后一条摘要开始，等于那段历史已经被它替换掉了。
         return mem.load(conversationId).filterNot { it.error }
     }
@@ -574,12 +600,19 @@ class SessionAgent(
      *
      * 截断必须对齐到用户提问开头：留下一条孤零零的 assistant，模型会以为自己
      * 刚说完话没人接，回放出来就是「自问自答」。
+     *
+     * **摘要例外**：它也是一条 assistant 记录，但它代表的是前面几十轮——
+     * 把它当「孤零零的回答」裁掉，等于压缩白做（模型看到的还是压之前那段残史，
+     * 而且这一次连被压掉的部分都没有了）。所以带 [AgentTurn.summary] 的必须留着。
      */
     private fun replayWindow(turns: List<AgentTurn>): List<AgentTurn> {
+        // 摘要永远带上：它代表摘要之前的一切，本身只有几百字，被窗口裁掉最亏。
+        val head = if (turns.firstOrNull()?.summary == true) listOf(turns.first()) else emptyList()
+        val rest = if (head.isEmpty()) turns else turns.drop(1)
         val keep = config.contextTurns.coerceIn(1, 50) * 2
-        var window = if (turns.size <= keep) turns else turns.takeLast(keep)
+        var window = if (rest.size <= keep) rest else rest.takeLast(keep)
         while (window.size > 1 && !window.first().fromUser) window = window.drop(1)
-        return window
+        return if (head.isEmpty()) window else head + window
     }
 
     /**
@@ -600,6 +633,9 @@ class SessionAgent(
 
         /** 折叠时保留最近几条工具输出不动的条数。 */
         const val FOLD_KEEP_RESULTS = 4
+
+        /** 第几步之后开始折叠较早的工具输出（与设置里的压缩阈值无关，见调用处说明）。 */
+        const val FOLD_FROM_STEP = 8
 
         /** 折叠后每条输出保留多少字符（够看清「是什么、结论是什么」）。 */
         const val FOLD_KEEP_CHARS = 2_000
@@ -658,7 +694,10 @@ class SessionAgentHub(
         }
         val created = SessionAgent(
             conversationId, exec, endpoint, token, config,
-            tokenRefresher, settings.agentMemory, onThought, onToolEvent, onExecuted, onDelta,
+            tokenRefresher, settings.agentMemory,
+            // 模型调用次数要跨轮、跨进程累积，只能落盘（见 OutputMeter）。
+            outputs = settings.outputMeter,
+            onThought, onToolEvent, onExecuted, onDelta,
             onStreamRestart, onLive,
             // 技能与 MCP 都在「本机模型」那一栏配置，只喂本机会话。
             // 传 getter 而不是当时的快照：用户在设置里改了配置，下一条消息就该按新的来。
@@ -675,9 +714,48 @@ class SessionAgentHub(
 
     override fun drop(conversationId: String) {
         agents.remove(conversationId)
+        // 计数跟着会话走：会话没了，这个数再留着只会占表位。
+        runCatching { settings.outputMeter.reset(conversationId) }
     }
 
     override fun clear() = agents.clear()
+
+    /**
+     * 手动压缩（`/compact`）：把这条会话的历史**整体**换成一份摘要。
+     *
+     * 不复用 [SessionAgent] 实例：它绑着会话的沙箱，而压缩不需要沙箱。
+     * 用户敲这个命令，往往正是因为上游限流、沙箱也可能已经睡过去了——
+     * 这时候还要先等沙箱醒过来才能压，等于把这个命令的用处削掉一半。
+     */
+    override suspend fun compact(conversationId: String, config: CustomModelConfig): CompactResult =
+        withContext(Dispatchers.IO) {
+            if (!config.usable) {
+                return@withContext CompactResult(false, reason = "自定义模型未配置完整：需要接口地址、API Key 与模型 ID")
+            }
+            val memory = settings.agentMemory
+            val history = memory.load(conversationId).filterNot { it.error }
+            if (history.isEmpty()) {
+                return@withContext CompactResult(false, reason = "这个会话还没有内容可以压缩")
+            }
+            val mem = memory as? SummaryMemory
+                ?: return@withContext CompactResult(false, reason = "当前存储不支持写入摘要")
+            val client = OpenAiStreamClient()
+            val summary = try {
+                ContextCompressor { client }.summarize(config, history, midTurn = false)
+            } finally {
+                runCatching { client.close() }
+            }
+            if (summary.isNullOrBlank()) {
+                return@withContext CompactResult(
+                    false,
+                    reason = "压缩请求没有拿到摘要：可能是上游限流、网络中断，或模型没有按格式回答",
+                )
+            }
+            mem.appendSummary(conversationId, summary)
+            // 手动压过就等于重新开始数：不然下一条消息立刻又触发一次自动压缩，白花两次请求。
+            settings.outputMeter.reset(conversationId)
+            CompactResult(true, summary)
+        }
 
     /**
      * 用最小请求验证自定义模型配置是否可用。
