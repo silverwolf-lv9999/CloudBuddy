@@ -103,6 +103,7 @@ import cn.cloudbuddy.app.data.PendingAttachment
 import cn.cloudbuddy.app.data.SlashCommand
 import cn.cloudbuddy.app.data.TurnState
 import cn.cloudbuddy.app.ui.components.ChatItem
+import cn.cloudbuddy.app.ui.components.CompactingRow
 import cn.cloudbuddy.app.ui.components.MessageRow
 import cn.cloudbuddy.app.ui.components.StatePill
 import cn.cloudbuddy.app.ui.components.StepsGroup
@@ -200,12 +201,14 @@ fun ChatScreen(
         ui.messages.lastOrNull()?.text?.length,
         ui.state,
         ui.ask,
+        ui.compacting,
         window.hasMore
     ) {
         if (timeline.isEmpty() || !autoFollow) return@LaunchedEffect
         // 用瞬时滚动代替 animateScrollToItem：流式输出时动画会被下一个分片反复打断，
         // 每次打断都重新起一段动画，观感就是持续抖动，而且长回答时无法上滑查看。
-        val tailIndex = headerOffset + timeline.lastIndex + (if (ui.ask != null) 1 else 0) + 1
+        val tailIndex = headerOffset + timeline.lastIndex +
+            (if (ui.ask != null) 1 else 0) + (if (ui.compacting.isNotBlank()) 1 else 0) + 1
         runCatching { listState.scrollToItem(tailIndex) }
     }
 
@@ -468,6 +471,11 @@ fun ChatScreen(
                                     )
                                 }
                             }
+                        }
+                        // 压缩上下文时时间轴末尾挂一行状态：这一轮还没产出任何内容，
+                        // 不写清楚「在压历史」，用户看到的就是一个不动的光标。
+                        if (ui.compacting.isNotBlank()) {
+                            item("compacting") { CompactingRow(ui.compacting) }
                         }
                         ui.ask?.let { ask ->
                             item("ask") {

@@ -306,3 +306,25 @@
 - 单测 1460（base 412 / full 524 / plus 524）0 失败；新增 `OutputMeterTest`（4 条）、
   `ContextBudgetTest` 加「整体压缩」1 条、`SessionAgentPersistenceTest` 加 2 条
   （摘要必进上下文 / 输出次数到点整体压缩并清零）。
+
+## v1.7.3：把「正在压缩」摆到界面上
+
+- 用户提的是「压缩的时候要有压缩中的状态标识，参考 dsh」。压缩是同步等模型的请求，
+  十几到几十秒里这一轮零产出，而 UI 只有一个 `sending` 布尔量管输入栏——用户看到的
+  是「卡死」。参考 dsh 的做法：在时间轴末尾写清现在在干什么，不是只转个圈。
+- 关键判断：这一行**不能做成消息**。做成消息就要落盘、会被回放给模型、压完还得删，
+  而它只活几十秒。加 `AppUiState.compacting: String`（纯界面态，空串=没有），
+  压完由回调清空。
+- 回调挂在 `AgentRuntime.get(..., onCompacting)`：`SessionAgent.compressHistory` 里
+  「要压 → 压完」之间包 try/finally。**finally 是重点**：压缩失败也得收回，
+  否则界面永远停在「正在压缩」，而那一轮早就带着原样历史往下跑了。
+- 文案带轮数与估算字符数（`ContextBudget.estimateChars`）：用户得能判断要等多久。
+  整段压缩（输出次数到点、`/compact`）用另一套措辞——那是「最近几轮也不留」。
+- 收尾三处：一轮 finally、`restoreCustomConversation`（上个进程可能就在压缩时被杀，
+  留着会一直显示）、`/compact` 的 job 结束。`/compact` 是自己设状态（它不走
+  `SessionAgent` 实例，见 1.7.2 的记录），不走回调。
+- 编译踩坑：`AgentRuntime.get` 加带默认值的参数后，`base` 的 `CoreAgentRuntime`
+  与 `full` 的 `SessionAgentHub` 两处 override 都要补参数；override **不能再写默认值**
+  （Kotlin 不允许），默认值只留在接口上。
+- 单测 1464（base 412 / full 526 / plus 526）0 失败；`SessionAgentPersistenceTest`
+  加 2 条：压缩时回调开始+结束、普通轮次一次都不回调。

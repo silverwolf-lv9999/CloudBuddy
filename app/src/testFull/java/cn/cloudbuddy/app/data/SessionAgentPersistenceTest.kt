@@ -182,6 +182,43 @@ class SessionAgentPersistenceTest {
     }
 
     @Test
+    fun `压缩期间回传「正在压缩」状态，压完清空`() = runBlocking {
+        // 压缩是一次同步等模型的请求：那几十秒里界面上什么都没有。
+        // 不把状态传上去，用户只能看着一个不动的光标，以为软件卡住了。
+        val memory = FakeSummaryMemory()
+        memory.save(
+            "conv-persist",
+            listOf(
+                AgentTurn(fromUser = true, text = "把 README 改成中英对照"),
+                AgentTurn(fromUser = false, text = "改好了"),
+            ),
+        )
+        val meter = OutputMeter.Memory()
+        repeat(100) { meter.bump("conv-persist") }
+        server.enqueue(answer("前面几十轮的要点：README 已改成中英对照"))
+        server.enqueue(answer("继续改第二章"))
+
+        val notes = mutableListOf<String>()
+        agent(memory, meter = meter, onCompacting = { notes += it }).send("继续")
+
+        assertEquals("开始一次、结束一次", 2, notes.size)
+        assertTrue("开始那一句要说清在压什么，实际=${notes[0]}", notes[0].contains("正在压缩上下文"))
+        assertTrue("整段压缩要说清口径，实际=${notes[0]}", notes[0].contains("整体"))
+        assertEquals("压完必须收回，否则界面永远显示「正在压缩」", "", notes[1])
+    }
+
+    @Test
+    fun `不压缩的普通轮次不会闪出压缩状态`() = runBlocking {
+        server.enqueue(answer("好的"))
+        val memory = FakeMemory()
+        val notes = mutableListOf<String>()
+
+        agent(memory, onCompacting = { notes += it }).send("你好")
+
+        assertTrue("没压就不该出现这一行，实际=$notes", notes.isEmpty())
+    }
+
+    @Test
     fun `模型输出次数到点后整体压缩，并把计数清零`() = runBlocking {
         // 中转站按「一个会话最多输出 N 次」限流，数的是**调了几次模型**。
         // 到点之后要的是最短的上下文，所以不是「压早期、留最近几轮」，而是整段压掉。
@@ -235,6 +272,7 @@ class SessionAgentPersistenceTest {
         onDelta: (ChatRole, String) -> Unit = { _, _ -> },
         onStreamRestart: (ChatRole, Boolean) -> Unit = { _, _ -> },
         meter: OutputMeter = OutputMeter.None,
+        onCompacting: (String) -> Unit = {},
     ): SessionAgent {
         val base = server.url("/").toString().trimEnd('/')
         return SessionAgent(
@@ -252,6 +290,7 @@ class SessionAgentPersistenceTest {
             onThought = onThought,
             onDelta = onDelta,
             onStreamRestart = onStreamRestart,
+            onCompacting = onCompacting,
         )
     }
 

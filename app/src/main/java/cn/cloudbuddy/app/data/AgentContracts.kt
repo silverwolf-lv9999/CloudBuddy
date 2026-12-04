@@ -393,6 +393,14 @@ interface AgentRuntime {
          * 好几段（两次工具调用之间各一段），上层把它覆盖到正在显示的那条消息上。
          */
         onLive: (ChatRole, String) -> Unit = { _, _ -> },
+        /**
+         * 正在压缩上下文：非空就是「压缩中」，内容是给用户看的那一行说明；空串表示压完了。
+         *
+         * 压缩是一次同步等模型的请求（几秒到几十秒），期间这一个回合什么都还没产出。
+         * 没有这个回调，界面上只有「输入栏被禁用、光标不动」——用户会以为软件卡住了，
+         * 而实际上它正在花钱、花时间把历史换成摘要。
+         */
+        onCompacting: (String) -> Unit = {},
     ): AgentSession
 
     fun drop(conversationId: String)

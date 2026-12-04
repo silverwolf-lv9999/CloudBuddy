@@ -82,6 +82,13 @@ class SessionAgent(
      * 上层用它把结论写回配置，下一条消息就不用再撞一次 400。
      */
     private val onProtocolLearned: (ApiProtocol) -> Unit = {},
+    /**
+     * 压缩上下文的进行状态：压之前给一句说明，压完（无论成败）给空串。
+     *
+     * 自动压缩发生在「这一轮的第一个请求之前」，那时界面上还没有任何产出，
+     * 不告诉用户就只能看着一个不动的光标等几十秒。
+     */
+    private val onCompacting: (String) -> Unit = {},
 ) : AgentSession {
 
     /** 本轮执行过的工具摘要，供 [onToolEvent] 之外的持久化使用。 */
@@ -560,16 +567,41 @@ class SessionAgent(
         // 等于每次开轮白花一次请求。
         val mem = memory as? SummaryMemory ?: return history
         val client = llm.getOrCreate { OpenAiStreamClient() }
-        val summary = ContextCompressor { client }
-            .summarize(config, slice.first, midTurn = false)
-            // 压缩失败（限流、网络、模型不听话）就照常继续：这是优化，不是必经步骤。
-            ?: return history
+        // 从这一刻到摘要落盘，界面上不会有任何产出：先把「正在压缩」摆出来。
+        // 放在 try 外面前一句、finally 里清，是因为压缩失败时这一行也得收回去——
+        // 留着它，用户会以为还在压，实际上已经跳过去接着请求了。
+        runCatching { onCompacting(compactNotice(slice.first, whole)) }
+        val summary = try {
+            ContextCompressor { client }
+                .summarize(config, slice.first, midTurn = false)
+        } finally {
+            runCatching { onCompacting("") }
+        }
+        // 压缩失败（限流、网络、模型不听话）就照常继续：这是优化，不是必经步骤。
+        if (summary.isNullOrBlank()) return history
         mem.appendSummary(conversationId, summary)
         // 压完才清零：上面那一整段已经被这份摘要替代，从现在起算的是新的一段上下文。
         // 失败时**不**清零——下一轮还会再试，总比一直挂着超高计数继续请求要好。
         if (whole) outputs.reset(conversationId)
         // 摘要落盘后重新派生一次：回放从最后一条摘要开始，等于那段历史已经被它替换掉了。
         return mem.load(conversationId).filterNot { it.error }
+    }
+
+    /**
+     * 「正在压缩」那一行的文案。
+     *
+     * 带上轮数与体积，而不是干巴巴一句「压缩中」：用户得能判断这一下要等多久、
+     * 值不值得等（一万字符和二十万字符差着数量级）。整段压缩时说明口径不同——
+     * 那是「连最近几轮也不留」，需要让用户知道压完模型会忘掉刚才的原文。
+     */
+    private fun compactNotice(compressed: List<AgentTurn>, whole: Boolean): String {
+        val rounds = (compressed.size + 1) / 2
+        val wan = (ContextBudget.estimateChars(compressed) / 1000).coerceAtLeast(1)
+        return if (whole) {
+            "正在压缩上下文…（把前面 $rounds 轮整体换成一份摘要，压完重新计次）"
+        } else {
+            "正在压缩上下文…（$rounds 轮 · 约 $wan 千字符 → 一份摘要，最近几轮保留原文）"
+        }
     }
 
     /**
@@ -683,6 +715,7 @@ class SessionAgentHub(
         onDelta: (ChatRole, String) -> Unit,
         onStreamRestart: (ChatRole, Boolean) -> Unit,
         onLive: (ChatRole, String) -> Unit,
+        onCompacting: (String) -> Unit,
     ): SessionAgent {
         val existing = agents[conversationId]
         // 换会话（endpoint 变了）或改了模型配置，都必须重建：
@@ -707,6 +740,7 @@ class SessionAgentHub(
             // 端点自己说「只收 Responses」时，把这个结论写进提供商配置：
             // 本进程内第一次会多一次 400，之后（含重启）都不会再试错。
             onProtocolLearned = { learned -> settings.rememberProtocol(config.baseUrl, learned.key) },
+            onCompacting = onCompacting,
         )
         agents[conversationId] = created
         return created

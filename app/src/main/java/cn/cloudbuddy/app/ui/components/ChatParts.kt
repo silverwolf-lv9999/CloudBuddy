@@ -804,3 +804,29 @@ fun FileChip(att: cn.cloudbuddy.app.data.MsgAttachment, modifier: Modifier = Mod
         }
     }
 }
+
+/**
+ * 「正在压缩上下文」状态行。
+ *
+ * 压缩是一次**同步等模型**的请求：几秒到几十秒，期间这一轮一个字都还没产出。
+ * 没有这一行时，界面上只有被禁用的输入栏和一个不动的光标——用户会以为软件卡死，
+ * 手一滑点掉，白花一次请求（还是最贵的那一次：整段上下文）。
+ *
+ * 参考 dsh 的处理：把「现在在做什么」明确写在时间轴末尾，而不是只转个圈。
+ * 它**不进消息流**：压完就消失，位置让给摘要卡；落盘/回放都不该看见它。
+ */
+@Composable
+fun CompactingRow(note: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.8.dp)
+        Text(
+            note,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}

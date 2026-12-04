@@ -52,6 +52,13 @@ data class AppUiState(
     /** 草稿会话：还没创建云端会话，第一次发送时才建。 */
     val draft: Boolean = false,
     val sending: Boolean = false,
+    /**
+     * 正在压缩上下文：非空就是「压缩中」，内容是消息流底部那一行说明。
+     *
+     * 压缩期间这一轮还没有任何产出（第一个请求都还没发出去），所以它不能做成一条
+     * 消息——那会被落盘、被回放给模型，压完还得想办法删掉。它是纯界面状态。
+     */
+    val compacting: String = "",
     val models: List<ModelChoice> = emptyList(),
     /**
      * 当前**会话**选中的模型 ID。
@@ -2317,6 +2324,9 @@ class BuddyRepository(val settings: AppSettings) {
                             else -> Unit
                         }
                     },
+                    // 开轮前按预算压缩历史：那几十秒里这一轮什么都还没产出，
+                    // 界面靠这一行说明「它在忙，不是卡住了」。
+                    onCompacting = { note -> applyIfActive(id) { copy(compacting = note) } },
                 )
                 // 读图开着时 image/* 附件在上面已分流为 [imageAtts]，data URL 直发；
                 // 没开的走沙箱路径（上面 staged），模型按路径用工具读。
@@ -2367,7 +2377,9 @@ class BuddyRepository(val settings: AppSettings) {
                 if (pendingCustomJob === coroutineContext[Job]) pendingCustomJob = null
                 // 收尾对账放在清 sending 之前：这一轮屏幕上是什么，落盘就该是什么。
                 if (turn >= 0) convId?.let { runCatching { reconcileTurnLocal(it, turn) } }
-                applyIfActive(convId) { copy(sending = false) }
+                // 压缩标识一定要在这一轮结束时收掉：它只是「现在在忙」的临时状态，
+                // 不属于这条会话的任何事实。
+                applyIfActive(convId) { copy(sending = false, compacting = "") }
                 // 自定义模式不产生云端记录，但有产物落进沙箱时工作区仍然要刷新。
                 runCatching { refreshWorkspaceQuietly(convId) }
             }
@@ -2389,7 +2401,13 @@ class BuddyRepository(val settings: AppSettings) {
             return
         }
         val cfg = settings.customModel(id)
-        _ui.value = _ui.value.copy(sending = true, error = null)
+        // 手动压缩也一样要摆出状态：这一次请求可能是几十秒，敲完命令屏幕上毫无反应，
+        // 最像「命令没生效」。文案与自动压缩区分开——这个是你主动敲的，而且整段压掉。
+        _ui.value = _ui.value.copy(
+            sending = true,
+            error = null,
+            compacting = "正在压缩上下文…（整段换成一份摘要，压完重新计次）",
+        )
         val job = scope.launch {
             val result = runCatching { customAgents.compact(id, cfg) }
                 .getOrElse { CompactResult(false, reason = readable(it)) }
@@ -2405,7 +2423,7 @@ class BuddyRepository(val settings: AppSettings) {
                 // 反而误导——这里没有一条可重试的提问，重试会重发上一条完全不相干的话。
                 applyIfActive(id) { copy(state = TurnState.IDLE) }
             }
-            applyIfActive(id) { copy(sending = false) }
+            applyIfActive(id) { copy(sending = false, compacting = "") }
         }
         customJobs[id] = job
     }
@@ -2510,6 +2528,8 @@ class BuddyRepository(val settings: AppSettings) {
             artifacts = emptyList(),
             error = null,
             ask = null,
+            // 上一个进程可能就是在压缩时被杀的：留着这一行会一直显示「正在压缩」。
+            compacting = "",
             state = if (running) TurnState.RUNNING else TurnState.IDLE,
             sending = running,
             activeTitle = _ui.value.conversations.firstOrNull { it.id == id }?.title ?: _ui.value.activeTitle,
