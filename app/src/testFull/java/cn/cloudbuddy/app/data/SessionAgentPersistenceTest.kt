@@ -12,6 +12,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.OutputMeter
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
+import cn.cloudbuddy.app.data.agent.AgentTurn
+import cn.cloudbuddy.app.data.agent.AgentMemory
+import cn.cloudbuddy.app.data.agent.SummaryMemory
+import cn.cloudbuddy.app.data.agent.TranscriptMemory
+import cn.cloudbuddy.app.data.sandbox.SandboxExec
+import cn.cloudbuddy.app.data.model.ChatRole
 
 /**
  * 自定义会话的历史落盘时机。

@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.util.AttachmentPrompt
 
 /**
  * 附件提示的拼装规则。

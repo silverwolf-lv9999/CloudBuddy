@@ -8,6 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import cn.cloudbuddy.app.data.skill.LocalSkillStore
+import cn.cloudbuddy.app.data.skill.SkillFrontmatter
 
 /**
  * 本机技能库的读写。

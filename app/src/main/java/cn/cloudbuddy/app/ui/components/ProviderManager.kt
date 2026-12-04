@@ -54,14 +54,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import cn.cloudbuddy.app.data.ApiProtocol
-import cn.cloudbuddy.app.data.CustomModel
-import cn.cloudbuddy.app.data.CustomModelCatalog
-import cn.cloudbuddy.app.data.EndpointResolver
-import cn.cloudbuddy.app.data.LlmProvider
-import cn.cloudbuddy.app.data.UserAgentPresets
-import cn.cloudbuddy.app.data.ModelRegistry
-import cn.cloudbuddy.app.data.ThinkingEffort
+import cn.cloudbuddy.app.data.net.ApiProtocol
+import cn.cloudbuddy.app.data.settings.CustomModel
+import cn.cloudbuddy.app.data.settings.CustomModelCatalog
+import cn.cloudbuddy.app.data.net.EndpointResolver
+import cn.cloudbuddy.app.data.model.LlmProvider
+import cn.cloudbuddy.app.data.model.UserAgentPresets
+import cn.cloudbuddy.app.data.model.ModelRegistry
+import cn.cloudbuddy.app.data.agent.ThinkingEffort
 
 /**
  * 提供商列表：一个提供商一张卡，点击进详情页。

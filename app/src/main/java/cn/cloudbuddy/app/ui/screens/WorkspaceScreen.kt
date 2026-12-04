@@ -69,10 +69,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.Edition
-import cn.cloudbuddy.app.data.Downloads
-import cn.cloudbuddy.app.data.SandboxEntry
-import cn.cloudbuddy.app.data.SandboxPath
+import cn.cloudbuddy.app.data.settings.Edition
+import cn.cloudbuddy.app.data.util.Downloads
+import cn.cloudbuddy.app.data.model.SandboxEntry
+import cn.cloudbuddy.app.data.sandbox.SandboxPath
 import cn.cloudbuddy.app.data.WorkspaceState
 import cn.cloudbuddy.app.ui.components.rememberDownloader
 import kotlinx.coroutines.Dispatchers

@@ -11,6 +11,8 @@ import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.ui.graphics.vector.ImageVector
+import cn.cloudbuddy.app.data.model.ToolState
+import cn.cloudbuddy.app.data.session.StoredMessage
 
 /**
  * 工具调用的**类别**：只决定图标与摘要里的简称，不参与状态判断。
@@ -20,7 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
  * 落库就要动 `StoredMessage` 的兼容，而按标题归类对历史消息同样有效——
  * 老会话翻回去也有图标，不必重拉。
  *
- * 状态（跑着 / 完成 / 失败）仍由 [cn.cloudbuddy.app.data.ToolState] 决定颜色和尾部标记，
+ * 状态（跑着 / 完成 / 失败）仍由 [cn.cloudbuddy.app.data.model.ToolState] 决定颜色和尾部标记，
  * 两者正交：图标回答「在干什么」，颜色回答「干到哪了」。
  *
  * 图标一律取 MD3 图标集（`androidx.compose.material3` + `material-icons-extended`）里的

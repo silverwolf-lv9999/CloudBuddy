@@ -1,5 +1,9 @@
 package cn.cloudbuddy.app.data
 
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
+import cn.cloudbuddy.app.data.agent.AgentTurn
+import cn.cloudbuddy.app.data.agent.CompressPrompt
+
 /**
  * 把一段历史压成摘要。
  *

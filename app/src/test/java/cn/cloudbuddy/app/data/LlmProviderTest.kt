@@ -3,6 +3,10 @@ package cn.cloudbuddy.app.data
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.EndpointResolver
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
+import cn.cloudbuddy.app.data.model.LlmProvider
+import cn.cloudbuddy.app.data.model.UserAgentPresets
 
 /**
  * 提供商实体与请求 URL 拼装的测试。

@@ -3,6 +3,7 @@ package cn.cloudbuddy.app.data
 import ai.koog.agents.core.tools.SimpleTool
 import ai.koog.agents.core.tools.ToolRegistry
 import kotlinx.serialization.Serializable
+import cn.cloudbuddy.app.data.skill.LocalSkillStore
 
 /**
  * 本机技能的读取工具。

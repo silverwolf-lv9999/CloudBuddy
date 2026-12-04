@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.FoldMode
+import cn.cloudbuddy.app.data.model.Account
 
 /** 账号表的序列化与展示规则。多账号最容易出问题的地方是「切回来变成另一个号」。 */
 class AccountTest {

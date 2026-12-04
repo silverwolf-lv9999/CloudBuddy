@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.util.Downloads
 
 /**
  * 下载落盘前必须把文件名收干净：云端给的名字可能带路径或控制字符，

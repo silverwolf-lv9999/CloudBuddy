@@ -13,6 +13,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
 
 /**
  * 自研流式客户端（[OpenAiStreamClient]）的解析行为。

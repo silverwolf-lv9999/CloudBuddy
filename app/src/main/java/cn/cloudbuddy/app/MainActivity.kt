@@ -52,7 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import cn.cloudbuddy.app.data.AppSettings
+import cn.cloudbuddy.app.data.settings.AppSettings
 import cn.cloudbuddy.app.data.BuddyRepository
 import cn.cloudbuddy.app.ui.screens.ChatScreen
 import cn.cloudbuddy.app.ui.screens.FilePreviewScreen

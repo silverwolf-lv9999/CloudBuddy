@@ -1,10 +1,10 @@
 package cn.cloudbuddy.app.ui.components
 
 import androidx.compose.runtime.Immutable
-import cn.cloudbuddy.app.data.ChatMessage
-import cn.cloudbuddy.app.data.ChatRole
-import cn.cloudbuddy.app.data.FoldMode
-import cn.cloudbuddy.app.data.ToolState
+import cn.cloudbuddy.app.data.model.ChatMessage
+import cn.cloudbuddy.app.data.model.ChatRole
+import cn.cloudbuddy.app.data.agent.FoldMode
+import cn.cloudbuddy.app.data.model.ToolState
 
 /**
  * 对话的渲染项。

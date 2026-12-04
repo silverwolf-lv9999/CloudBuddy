@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.StateReconciler
+import cn.cloudbuddy.app.data.model.TurnState
 
 /**
  * 状态仲裁的回归测试。

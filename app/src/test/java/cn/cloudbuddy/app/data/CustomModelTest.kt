@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.settings.CustomModel
 
 /**
  * 模型条目（[CustomModel]）的持久化与初值猜测。

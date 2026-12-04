@@ -12,6 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.settings.TodoItem
+import cn.cloudbuddy.app.data.settings.TodoBoard
 
 /**
  * 工具表本身的一致性。

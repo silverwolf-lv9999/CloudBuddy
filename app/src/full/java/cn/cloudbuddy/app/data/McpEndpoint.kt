@@ -1,6 +1,7 @@
 package cn.cloudbuddy.app.data
 
 import org.json.JSONObject
+import cn.cloudbuddy.app.data.settings.McpServer
 
 /**
  * 从 ACP 的 mcpServers 描述里读出「怎么连」。

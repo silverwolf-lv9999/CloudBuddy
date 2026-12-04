@@ -52,8 +52,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import cn.cloudbuddy.app.data.Conversation
-import cn.cloudbuddy.app.data.TurnState
+import cn.cloudbuddy.app.data.model.Conversation
+import cn.cloudbuddy.app.data.model.TurnState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat

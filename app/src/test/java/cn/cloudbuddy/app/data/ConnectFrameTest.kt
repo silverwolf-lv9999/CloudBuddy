@@ -6,6 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
+import cn.cloudbuddy.app.data.agent.ConnectFrame
+import cn.cloudbuddy.app.data.sandbox.ProcessOutput
 
 /**
  * Connect 帧编解码与 `process.Process/Start` 响应解析的单测。

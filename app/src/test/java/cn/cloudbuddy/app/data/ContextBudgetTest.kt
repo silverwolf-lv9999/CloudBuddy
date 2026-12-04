@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.AgentTurn
+import cn.cloudbuddy.app.data.agent.CompressPolicy
+import cn.cloudbuddy.app.data.agent.ContextBudget
 
 /**
  * 压缩阈值的判断与切点。

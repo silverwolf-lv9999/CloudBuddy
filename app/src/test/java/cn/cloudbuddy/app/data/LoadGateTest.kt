@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import cn.cloudbuddy.app.data.agent.PromptWaitTimeout
+import cn.cloudbuddy.app.data.agent.AcpConnection
+import cn.cloudbuddy.app.data.settings.AppSettings
 
 /**
  * 1.3.3 三个真机问题的回归契约。

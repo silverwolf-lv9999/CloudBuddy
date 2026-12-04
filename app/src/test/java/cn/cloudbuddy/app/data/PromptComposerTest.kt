@@ -4,6 +4,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
+import cn.cloudbuddy.app.data.settings.PromptPosition
+import cn.cloudbuddy.app.data.settings.PromptPreset
+import cn.cloudbuddy.app.data.settings.PromptStore
+import cn.cloudbuddy.app.data.settings.PromptComposer
 
 /**
  * 提示词片段的拼装与存取。

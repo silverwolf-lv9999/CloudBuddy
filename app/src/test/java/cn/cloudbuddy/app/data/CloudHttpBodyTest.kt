@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.CloudHttp
 
 /** 回归 1.3.2：OkHttp 不接受 POST + null body，必须在统一 HTTP 层补空 body。 */
 class CloudHttpBodyTest {

@@ -1,5 +1,9 @@
 package cn.cloudbuddy.app.data
 
+import cn.cloudbuddy.app.data.agent.AgentRuntime
+import cn.cloudbuddy.app.data.sandbox.SandboxExec
+import cn.cloudbuddy.app.data.settings.AppSettings
+
 /**
  * 完整版的装配：真实的本机 agent 运行时（Koog + OpenAI 兼容端点 + 沙箱工具）。
  *

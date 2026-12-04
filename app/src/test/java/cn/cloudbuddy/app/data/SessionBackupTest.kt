@@ -6,6 +6,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.model.ChatRole
+import cn.cloudbuddy.app.data.session.StoredMessage
+import cn.cloudbuddy.app.data.session.SessionBackup
 
 class SessionBackupTest {
 

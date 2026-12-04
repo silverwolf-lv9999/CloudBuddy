@@ -1,9 +1,9 @@
 package cn.cloudbuddy.app.ui.components
 
-import cn.cloudbuddy.app.data.ChatMessage
-import cn.cloudbuddy.app.data.ChatRole
-import cn.cloudbuddy.app.data.FoldMode
-import cn.cloudbuddy.app.data.ToolState
+import cn.cloudbuddy.app.data.model.ChatMessage
+import cn.cloudbuddy.app.data.model.ChatRole
+import cn.cloudbuddy.app.data.agent.FoldMode
+import cn.cloudbuddy.app.data.model.ToolState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

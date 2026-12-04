@@ -10,6 +10,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.ThinkingEffort
+import cn.cloudbuddy.app.data.agent.ThinkingStyle
+import cn.cloudbuddy.app.data.agent.ThinkingParams
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
 
 /**
  * 思考参数（[ThinkingParams]）与它在请求体里的落点。

@@ -50,9 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.Connector
-import cn.cloudbuddy.app.data.McpServer
-import cn.cloudbuddy.app.data.SkillInfo
+import cn.cloudbuddy.app.data.net.Connector
+import cn.cloudbuddy.app.data.settings.McpServer
+import cn.cloudbuddy.app.data.skill.SkillInfo
 
 /**
  * 技能与 MCP 两张卡片。

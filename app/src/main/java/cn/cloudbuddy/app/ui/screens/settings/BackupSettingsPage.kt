@@ -35,13 +35,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.WebDavClient
+import cn.cloudbuddy.app.data.net.WebDavClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import cn.cloudbuddy.app.data.session.SessionBackup
 
 /**
  * 备份与恢复。
@@ -158,7 +159,7 @@ internal fun BackupSettingsPage(repo: BuddyRepository, onBack: () -> Unit) {
                             enabled = busy.isEmpty(),
                             onClick = {
                                 exportLauncher.launch(
-                                    cn.cloudbuddy.app.data.SessionBackup.FILE_PREFIX + "-" +
+                                    cn.cloudbuddy.app.data.session.SessionBackup.FILE_PREFIX + "-" +
                                         SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".json"
                                 )
                             }

@@ -42,8 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.LocalSkill
-import cn.cloudbuddy.app.data.LocalSkillStore
+import cn.cloudbuddy.app.data.skill.LocalSkill
+import cn.cloudbuddy.app.data.skill.LocalSkillStore
 
 /**
  * 本机技能。

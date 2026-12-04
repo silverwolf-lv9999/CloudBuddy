@@ -85,10 +85,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.cloudbuddy.app.data.Ansi
-import cn.cloudbuddy.app.data.AnsiColor
-import cn.cloudbuddy.app.data.CmdEntry
-import cn.cloudbuddy.app.data.CmdSource
+import cn.cloudbuddy.app.data.sandbox.Ansi
+import cn.cloudbuddy.app.data.sandbox.AnsiColor
+import cn.cloudbuddy.app.data.session.CmdEntry
+import cn.cloudbuddy.app.data.session.CmdSource
 import cn.cloudbuddy.app.data.TerminalState
 import cn.cloudbuddy.app.data.TerminalTab
 import kotlinx.coroutines.launch

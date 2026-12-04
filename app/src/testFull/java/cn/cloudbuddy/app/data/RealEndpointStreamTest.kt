@@ -8,6 +8,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.ApiProtocol
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
 
 /**
  * 真实端点返回流的回归测试。

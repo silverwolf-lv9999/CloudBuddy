@@ -8,6 +8,10 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import cn.cloudbuddy.app.data.model.ChatRole
+import cn.cloudbuddy.app.data.model.ToolState
+import cn.cloudbuddy.app.data.session.StoredMessage
+import cn.cloudbuddy.app.data.session.SessionStore
 
 /**
  * 会话消息流的落盘行为。

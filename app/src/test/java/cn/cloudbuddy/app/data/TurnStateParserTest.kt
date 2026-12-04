@@ -4,6 +4,8 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.TurnStateParser
+import cn.cloudbuddy.app.data.model.TurnState
 
 class TurnStateParserTest {
 

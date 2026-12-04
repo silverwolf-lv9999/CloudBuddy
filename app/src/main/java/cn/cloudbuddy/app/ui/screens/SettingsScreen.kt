@@ -47,12 +47,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import cn.cloudbuddy.app.BuildConfig
-import cn.cloudbuddy.app.data.Account
-import cn.cloudbuddy.app.data.AppSettings
+import cn.cloudbuddy.app.data.model.Account
+import cn.cloudbuddy.app.data.settings.AppSettings
 import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.Edition
-import cn.cloudbuddy.app.data.FoldMode
+import cn.cloudbuddy.app.data.settings.Edition
+import cn.cloudbuddy.app.data.agent.FoldMode
 import cn.cloudbuddy.app.ui.screens.settings.AboutSettingsPage
 import cn.cloudbuddy.app.ui.screens.settings.AccountSettingsPage
 import cn.cloudbuddy.app.ui.screens.settings.AppearanceSettingsPage

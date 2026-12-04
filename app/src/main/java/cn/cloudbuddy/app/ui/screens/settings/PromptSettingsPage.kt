@@ -37,8 +37,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.PromptPosition
-import cn.cloudbuddy.app.data.PromptPreset
+import cn.cloudbuddy.app.data.settings.PromptPosition
+import cn.cloudbuddy.app.data.settings.PromptPreset
+import cn.cloudbuddy.app.data.settings.AppSettings
 
 /**
  * 提示词片段管理。

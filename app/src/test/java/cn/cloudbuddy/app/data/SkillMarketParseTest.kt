@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import cn.cloudbuddy.app.data.skill.parseMarketItems
 
 /** 字段形状来自企业聚合市场真响应，2026-11-24 抓包。 */
 class SkillMarketParseTest {

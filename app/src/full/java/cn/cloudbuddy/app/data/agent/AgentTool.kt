@@ -1,7 +1,7 @@
 package cn.cloudbuddy.app.data.agent
 
-import cn.cloudbuddy.app.data.SandboxExec
-import cn.cloudbuddy.app.data.TodoBoard
+import cn.cloudbuddy.app.data.sandbox.SandboxExec
+import cn.cloudbuddy.app.data.settings.TodoBoard
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive

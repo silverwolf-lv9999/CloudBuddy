@@ -3,6 +3,7 @@ package cn.cloudbuddy.app.data
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.skill.SkillFrontmatter
 
 /**
  * SKILL.md 的头部解析。

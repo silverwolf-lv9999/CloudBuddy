@@ -8,6 +8,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
 
 /**
  * 真正发出去的那条请求落在哪个路径上。

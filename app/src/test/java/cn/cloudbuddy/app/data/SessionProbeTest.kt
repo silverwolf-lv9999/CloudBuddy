@@ -5,6 +5,10 @@ import org.junit.Test
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import cn.cloudbuddy.app.data.net.CloudException
+import cn.cloudbuddy.app.data.net.SessionExpiredException
+import cn.cloudbuddy.app.data.net.SessionProbe
+import cn.cloudbuddy.app.data.net.sessionProbeOf
 
 /**
  * 启动探测的三态判定。

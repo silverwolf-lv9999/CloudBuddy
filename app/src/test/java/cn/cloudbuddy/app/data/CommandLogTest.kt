@@ -5,6 +5,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.session.CmdSource
+import cn.cloudbuddy.app.data.session.CmdEntry
+import cn.cloudbuddy.app.data.session.CommandLog
 
 /**
  * 命令日志的边界：环形淘汰、输出截断、会话隔离。

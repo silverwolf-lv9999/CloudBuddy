@@ -6,6 +6,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.model.AskOption
+import cn.cloudbuddy.app.data.model.AskItem
+import cn.cloudbuddy.app.data.model.AskPick
+import cn.cloudbuddy.app.data.model.AskAnswer
+import cn.cloudbuddy.app.data.model.AskQuestion
+import cn.cloudbuddy.app.data.util.parseAskRequest
+import cn.cloudbuddy.app.data.util.parseAskItems
+import cn.cloudbuddy.app.data.util.buildAnswers
+import cn.cloudbuddy.app.data.util.isAskUserQuestionTool
 
 /** 提问载荷解析与回答文本化的规则。两种通道（ACP 事件 / REST 快照）共用同一套实现。 */
 class AskParsingTest {

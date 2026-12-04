@@ -1,7 +1,7 @@
 package cn.cloudbuddy.app
 
 import android.app.Application
-import cn.cloudbuddy.app.data.AppSettings
+import cn.cloudbuddy.app.data.settings.AppSettings
 import cn.cloudbuddy.app.data.BuddyRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 

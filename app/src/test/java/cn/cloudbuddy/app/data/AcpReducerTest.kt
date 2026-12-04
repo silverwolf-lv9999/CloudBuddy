@@ -5,6 +5,10 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.AcpReducer
+import cn.cloudbuddy.app.data.model.TurnState
+import cn.cloudbuddy.app.data.model.ChatRole
+import cn.cloudbuddy.app.data.model.ToolState
 
 class AcpReducerTest {
 

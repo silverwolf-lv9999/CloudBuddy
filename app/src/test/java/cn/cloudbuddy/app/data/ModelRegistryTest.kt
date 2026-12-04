@@ -8,6 +8,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.model.ModelRegistry
 
 /**
  * 模型能力目录（models.dev）测试：索引解析、查找键放宽、api.json → 快照的投票合并。

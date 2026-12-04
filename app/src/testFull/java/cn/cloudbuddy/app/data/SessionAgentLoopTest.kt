@@ -12,6 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
+import cn.cloudbuddy.app.data.sandbox.SandboxExec
 
 /**
  * agent 循环的端到端验证。

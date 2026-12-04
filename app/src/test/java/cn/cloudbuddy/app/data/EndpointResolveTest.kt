@@ -2,6 +2,8 @@ package cn.cloudbuddy.app.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.ApiProtocol
+import cn.cloudbuddy.app.data.net.EndpointResolver
 
 /**
  * 端点地址的拆分。

@@ -4,6 +4,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.ToolLabels
+import cn.cloudbuddy.app.data.agent.ToolCallTracker
 
 /**
  * 工具调用的显示层：标题文案与「开始 ↔ 结束」配对。

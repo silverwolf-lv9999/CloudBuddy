@@ -5,6 +5,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.parseConnectors
+import cn.cloudbuddy.app.data.net.parseAuth
+import cn.cloudbuddy.app.data.net.parseAuthStatuses
 
 /** 字段形状全部来自真账号抓到的原始响应，不是照着代码猜的。 */
 class ConnectorParseTest {

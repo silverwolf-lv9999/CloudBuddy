@@ -11,6 +11,8 @@ import io.modelcontextprotocol.kotlin.sdk.client.SseClientTransport
 import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpClientTransport
 import io.modelcontextprotocol.kotlin.sdk.shared.Transport
 import kotlinx.coroutines.withTimeout
+import cn.cloudbuddy.app.data.agent.AcpConnection
+import cn.cloudbuddy.app.data.settings.McpServer
 
 /**
  * 本机会话的 MCP 接入。

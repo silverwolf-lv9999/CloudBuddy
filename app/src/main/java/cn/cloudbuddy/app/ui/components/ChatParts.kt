@@ -75,13 +75,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.cloudbuddy.app.data.ChatMessage
-import cn.cloudbuddy.app.data.ChatRole
-import cn.cloudbuddy.app.data.ToolState
-import cn.cloudbuddy.app.data.TurnState
+import cn.cloudbuddy.app.data.model.ChatMessage
+import cn.cloudbuddy.app.data.model.ChatRole
+import cn.cloudbuddy.app.data.model.ToolState
+import cn.cloudbuddy.app.data.model.TurnState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
+import cn.cloudbuddy.app.data.model.MsgAttachment
 
 @Composable
 fun StatePill(state: TurnState, modifier: Modifier = Modifier) {
@@ -778,7 +779,7 @@ fun LocalImageThumb(path: String, modifier: Modifier = Modifier) {
 
 /** 用户消息里的文件片：图标 + 文件名（内容在沙箱，模型按路径读）。 */
 @Composable
-fun FileChip(att: cn.cloudbuddy.app.data.MsgAttachment, modifier: Modifier = Modifier) {
+fun FileChip(att: cn.cloudbuddy.app.data.model.MsgAttachment, modifier: Modifier = Modifier) {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,

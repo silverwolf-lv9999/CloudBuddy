@@ -6,6 +6,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import cn.cloudbuddy.app.data.sandbox.SandboxExec
 
 /**
  * 工具命令的形态测试。

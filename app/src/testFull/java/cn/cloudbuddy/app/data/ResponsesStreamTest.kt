@@ -16,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
 
 /**
  * Responses 协议（`/v1/responses`）的请求体与流事件解析。

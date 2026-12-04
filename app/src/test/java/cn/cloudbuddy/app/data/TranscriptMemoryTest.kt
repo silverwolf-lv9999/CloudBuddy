@@ -7,6 +7,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import cn.cloudbuddy.app.data.agent.AgentTurn
+import cn.cloudbuddy.app.data.agent.AgentMemory
+import cn.cloudbuddy.app.data.agent.Transcript
+import cn.cloudbuddy.app.data.agent.TranscriptMemory
+import cn.cloudbuddy.app.data.model.ChatRole
+import cn.cloudbuddy.app.data.model.ToolState
+import cn.cloudbuddy.app.data.session.StoredMessage
+import cn.cloudbuddy.app.data.session.SessionStore
 
 /**
  * 消息流 → 模型上下文的投影。

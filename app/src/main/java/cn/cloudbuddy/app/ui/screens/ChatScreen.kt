@@ -91,17 +91,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import cn.cloudbuddy.app.data.AppSettings
+import cn.cloudbuddy.app.data.settings.AppSettings
 import cn.cloudbuddy.app.data.AppUiState
-import cn.cloudbuddy.app.data.AskAnswer
-import cn.cloudbuddy.app.data.AskOption
-import cn.cloudbuddy.app.data.AskPick
-import cn.cloudbuddy.app.data.AskQuestion
+import cn.cloudbuddy.app.data.model.AskAnswer
+import cn.cloudbuddy.app.data.model.AskOption
+import cn.cloudbuddy.app.data.model.AskPick
+import cn.cloudbuddy.app.data.model.AskQuestion
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.Edition
+import cn.cloudbuddy.app.data.settings.Edition
 import cn.cloudbuddy.app.data.PendingAttachment
-import cn.cloudbuddy.app.data.SlashCommand
-import cn.cloudbuddy.app.data.TurnState
+import cn.cloudbuddy.app.data.agent.SlashCommand
+import cn.cloudbuddy.app.data.model.TurnState
 import cn.cloudbuddy.app.ui.components.ChatItem
 import cn.cloudbuddy.app.ui.components.CompactingRow
 import cn.cloudbuddy.app.ui.components.MessageRow
@@ -112,6 +112,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import cn.cloudbuddy.app.data.model.LlmProvider
+import cn.cloudbuddy.app.data.model.ModelRegistry
+import cn.cloudbuddy.app.data.model.ModelChoice
+import cn.cloudbuddy.app.data.settings.CustomModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -982,10 +986,10 @@ private fun Composer(
 fun ModelDialog(
     /** 这条会话的类型：[AppSettings.ENGINE_WB] 只显示云端模型，[AppSettings.ENGINE_CUSTOM] 只显示本机模型。 */
     kind: String,
-    models: List<cn.cloudbuddy.app.data.ModelChoice>,
-    customModels: List<cn.cloudbuddy.app.data.CustomModel>,
+    models: List<cn.cloudbuddy.app.data.model.ModelChoice>,
+    customModels: List<cn.cloudbuddy.app.data.settings.CustomModel>,
     /** 本机模型的提供商清单：列表按提供商分组、条目显示提供商名。 */
-    providers: List<cn.cloudbuddy.app.data.LlmProvider> = emptyList(),
+    providers: List<cn.cloudbuddy.app.data.model.LlmProvider> = emptyList(),
     selected: String,
     loading: Boolean,
     error: String?,
@@ -999,7 +1003,7 @@ fun ModelDialog(
     onOpenSettings: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    val local = kind == cn.cloudbuddy.app.data.AppSettings.ENGINE_CUSTOM
+    val local = kind == cn.cloudbuddy.app.data.settings.AppSettings.ENGINE_CUSTOM
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -1017,8 +1021,8 @@ fun ModelDialog(
                 if (canSwitchKind) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
-                            cn.cloudbuddy.app.data.AppSettings.ENGINE_WB to "云端",
-                            cn.cloudbuddy.app.data.AppSettings.ENGINE_CUSTOM to "本机 API"
+                            cn.cloudbuddy.app.data.settings.AppSettings.ENGINE_WB to "云端",
+                            cn.cloudbuddy.app.data.settings.AppSettings.ENGINE_CUSTOM to "本机 API"
                         ).forEach { (value, label) ->
                             val active = kind == value
                             Surface(
@@ -1206,8 +1210,8 @@ private fun readAttachment(context: android.content.Context, uri: Uri): Result<P
  */
 @Composable
 private fun ModelOption(
-    m: cn.cloudbuddy.app.data.CustomModel,
-    providers: List<cn.cloudbuddy.app.data.LlmProvider>,
+    m: cn.cloudbuddy.app.data.settings.CustomModel,
+    providers: List<cn.cloudbuddy.app.data.model.LlmProvider>,
     selected: String,
     onSelect: (String) -> Unit,
 ) {
@@ -1242,7 +1246,7 @@ private fun ModelOption(
                     vision = m.vision,
                     tools = m.tools,
                     reasoning = m.reasoning,
-                    contextTokens = cn.cloudbuddy.app.data.ModelRegistry.find(m.id)?.contextLength,
+                    contextTokens = cn.cloudbuddy.app.data.model.ModelRegistry.find(m.id)?.contextLength,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }

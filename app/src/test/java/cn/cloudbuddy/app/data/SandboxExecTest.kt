@@ -16,6 +16,8 @@ import org.junit.Before
 import org.junit.Test
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
+import cn.cloudbuddy.app.data.agent.ConnectFrame
+import cn.cloudbuddy.app.data.sandbox.SandboxExec
 
 /**
  * 沙箱命令执行的鉴权续期验证。

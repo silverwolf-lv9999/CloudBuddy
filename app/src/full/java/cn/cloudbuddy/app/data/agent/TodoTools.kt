@@ -1,7 +1,7 @@
 package cn.cloudbuddy.app.data.agent
 
-import cn.cloudbuddy.app.data.TodoBoard
-import cn.cloudbuddy.app.data.TodoItem
+import cn.cloudbuddy.app.data.settings.TodoBoard
+import cn.cloudbuddy.app.data.settings.TodoItem
 import kotlinx.serialization.json.JsonObject
 
 /**

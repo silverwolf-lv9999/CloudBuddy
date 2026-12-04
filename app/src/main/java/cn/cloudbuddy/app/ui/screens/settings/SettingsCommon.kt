@@ -50,7 +50,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import cn.cloudbuddy.app.BuildConfig
 import cn.cloudbuddy.app.data.AppUiState
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.EndpointResolver
+import cn.cloudbuddy.app.data.net.EndpointResolver
+import cn.cloudbuddy.app.data.settings.Edition
 
 /**
  * 设置二级页的通用骨架。

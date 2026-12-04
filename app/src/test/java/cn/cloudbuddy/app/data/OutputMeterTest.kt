@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.OutputMeter
+import cn.cloudbuddy.app.data.agent.CompressPolicy
+import cn.cloudbuddy.app.data.agent.ContextBudget
+import cn.cloudbuddy.app.data.agent.SlashCommand
 
 /**
  * 「模型输出次数」计数与 `/compact` 命令的识别。

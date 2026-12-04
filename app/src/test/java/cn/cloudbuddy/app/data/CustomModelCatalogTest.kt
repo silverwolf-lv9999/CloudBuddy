@@ -10,6 +10,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.EndpointResolver
+import cn.cloudbuddy.app.data.settings.CustomModelCatalog
 
 /**
  * 自定义端点模型列表的解析与请求构造。

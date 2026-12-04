@@ -52,8 +52,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.cloudbuddy.app.data.BuddyRepository
-import cn.cloudbuddy.app.data.Downloads
-import cn.cloudbuddy.app.data.SandboxPath
+import cn.cloudbuddy.app.data.util.Downloads
+import cn.cloudbuddy.app.data.sandbox.SandboxPath
 import cn.cloudbuddy.app.ui.components.MarkdownText
 import cn.cloudbuddy.app.ui.components.rememberDownloader
 

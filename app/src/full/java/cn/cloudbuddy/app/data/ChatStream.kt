@@ -28,6 +28,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import cn.cloudbuddy.app.data.net.ApiProtocol
+import cn.cloudbuddy.app.data.net.EndpointResolver
+import cn.cloudbuddy.app.data.agent.ThinkingEffort
+import cn.cloudbuddy.app.data.agent.ThinkingParams
+import cn.cloudbuddy.app.data.agent.CustomModelConfig
+import cn.cloudbuddy.app.data.agent.OverlapText
 
 /**
  * 自研的 OpenAI 兼容流式客户端——本机会话的对话引擎，**不再借道 Koog**。

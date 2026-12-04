@@ -8,6 +8,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.net.WebDavClient
+import cn.cloudbuddy.app.data.session.SessionBackup
 
 class WebDavClientTest {
 

@@ -5,6 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import cn.cloudbuddy.app.data.agent.AgentMemoryStore
+import cn.cloudbuddy.app.data.agent.AgentTurn
 
 /**
  * 自定义模式的历史存储。
