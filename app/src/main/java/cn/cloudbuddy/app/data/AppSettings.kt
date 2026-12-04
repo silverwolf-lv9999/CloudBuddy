@@ -275,6 +275,17 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putInt("custom_max_iter", value.coerceIn(1, 200)).apply()
 
     /**
+     * 「连续几步没进展 / 全部失败」时自动停下。
+     *
+     * 关掉之后只剩 [customMaxIterations] 这个硬顶：模型会在原地反复试错，费 token，
+     * 但也有机会自己绕出来。探索期本来就容易连续失败（`ls` 一个还没建的目录、
+     * 探测哪个包管理器可用），这类任务上抢先停下比多跑几步更伤。
+     */
+    var customStallGuard: Boolean
+        get() = prefs.getBoolean("custom_stall_guard", true)
+        set(value) = prefs.edit().putBoolean("custom_stall_guard", value).apply()
+
+    /**
      * 自定义系统提示词。空表示用内置默认（见 SessionAgent 里的 DEFAULT_SYSTEM_PROMPT）。
      *
      * 全局而不是按会话：这是「这个模型该怎么说话、按什么规矩干活」的设定，
@@ -561,6 +572,7 @@ class AppSettings(context: Context) {
             modelId = modelId,
             temperature = customTemperature.toDouble(),
             maxIterations = customMaxIterations,
+            stallGuard = customStallGuard,
             contextTurns = entry?.contextTurns?.takeIf { it > 0 } ?: customContextTurns,
             systemPrompt = entry?.systemPrompt?.takeIf { it.isNotBlank() } ?: customSystemPrompt,
             thinkingStyle = customThinkingStyle,

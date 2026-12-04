@@ -20,6 +20,15 @@ data class CustomModelConfig(
      * 调大也只是让原地打转的模型多烧几轮 token。
      */
     val maxIterations: Int = 40,
+    /**
+     * 是否启用「停滞就停」。
+     *
+     * 开（默认）时，连续几步没有新结果、或连续几步的工具调用全部失败，agent 会自己
+     * 收工并说明原因；关掉之后只剩 [maxIterations] 这个硬顶。
+     * 探索期常见的「试一条命令、失败、换一条」在开着的状态下很容易被判成停滞——
+     * 那不是卡住，是在找路。
+     */
+    val stallGuard: Boolean = true,
     /** 回放给模型的历史轮数上限（一往一返算一轮）。 */
     val contextTurns: Int = 10,
     /** 用户自定义的系统提示词；空表示用内置默认（见 [DEFAULT_SYSTEM_PROMPT]）。 */

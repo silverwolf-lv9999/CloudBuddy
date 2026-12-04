@@ -299,6 +299,8 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
     var customModelId by remember { mutableStateOf(repo.settings.customModelId) }
     var customTemperature by remember { mutableStateOf(repo.settings.customTemperature) }
     var customMaxIter by remember { mutableStateOf(repo.settings.customMaxIterations.toString()) }
+    // 停滞自动停止：关掉后只剩「最大迭代」这一个硬顶。
+    var stallGuard by remember { mutableStateOf(repo.settings.customStallGuard) }
     var customCtxTurns by remember { mutableStateOf(repo.settings.customContextTurns.toString()) }
     // 自动压缩：三个阈值都是「超过就压」，填 0 表示不看这个维度。
     var compressOn by remember { mutableStateOf(repo.settings.compressEnabled) }
@@ -608,12 +610,31 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                         }
                         Text(
                             "最大迭代：单轮里「推理 + 工具调用」的硬上限，只防跑飞。" +
-                                "正常情况下 agent 会在「连续几步没有新进展」时自己停下，不受这个数限制。" +
+                                "正常情况下 agent 会在「连续几步没有新进展」时自己停下，不受这个数限制" +
+                                "（那条判据可以在下面关掉）。" +
                                 "历史轮数：每轮回放给模型的历史上限，越大越连贯也越费 token。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Divider()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("停滞自动停止", style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    if (stallGuard) "连续几步没有新结果、或连续几步的工具调用全部失败时，停下来交回给你"
+                                    else "关闭：只在「最大迭代」处停，原地试错不再被提前掐断",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(checked = stallGuard, onCheckedChange = {
+                                stallGuard = it
+                                repo.settings.customStallGuard = it
+                            })
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()

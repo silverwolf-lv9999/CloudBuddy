@@ -3724,3 +3724,42 @@ rikkahub 的 `parts` 列表也是收到就 append、渲染就按顺序铺，从�
 「多段正文之后的思考」「整轮折叠时组内顺序」三条改为锁真实顺序（不再有「上提」）。
 原来 `tool calls keep their place after the answer` 只有它锁的是对的行为，保留。
 35 个投影用例全过。
+
+---
+
+## 连续两次工具调用失败就收工，而且没地方关（1.7.5）
+
+## 现象
+自定义 API 会话里 agent 连着两次调用失败就停下，回一句
+「连续 2 步的工具调用全部失败，已停下」。用户的原话：**为什么只要失败 2 次就停了？
+也没有设置来关闭**。
+
+截图里那两步是 `mkdir -p /opt/mihomo` 与 `ls -la /opt/mihomo/`——后者失败只说明
+目录还没建出来，这是**有效信息**，不是卡住。
+
+## 根因
+`ProgressTracker` 的第二条判据：连续 N 步的工具调用**全部失败**。
+`FAILED_STREAK_LIMIT = 2` 写死在 companion 里，构造函数只暴露了 `stallThreshold`，
+`SessionAgent` 调 `record` 时又永远传默认值——这条判据既调不了也关不掉。
+
+## 为什么 2 太紧
+「全部失败」是按**步**算的，不是按次数：一步里通常只有一个调用，于是
+「连续 2 步全失败」就等于「连续两次调用失败」。而探索期本来就是这个样子：
+`ls` 一个还没建的目录、试哪个包管理器可用，都会失败。把这类失败判成停滞，
+等于在模型刚开始摸路的时候把它按住。
+
+## 改法
+1. `ProgressTracker` 加 `failedLimit` 构造参数，默认 2 → 3，与「连续无新进展」
+   的阈值对齐；
+2. `record(records, stallDetection)` 本来就支持关闭，只是没人传——`SessionAgent`
+   改成 `tracker.record(records, stallDetection = config.stallGuard)`；
+3. `CustomModelConfig.stallGuard` + `AppSettings.customStallGuard`（默认 true）；
+4. 设置 → 自定义 API → 上下文 → 「停滞自动停止」开关，说明里写清两条判据，
+   以及关掉之后只剩硬顶。
+
+保留这条判据而不是直接删：模型真的卡死（同一条错命令反复调、参数一个字节都不变）时，
+不拦就是白烧额度和 token，用户还得自己盯屏幕点停止。默认开、可关，比两种极端都好。
+
+## 测试
+`ProgressTrackerTest`：`连续两步全失败就停下` → `连续三步全失败才停下`（第二步断言不停）；
+新增 `关掉停滞检测时连续失败也不停`（6 步都不停、步数照常累计）。

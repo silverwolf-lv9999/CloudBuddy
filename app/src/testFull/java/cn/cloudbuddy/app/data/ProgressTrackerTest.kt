@@ -62,13 +62,29 @@ class ProgressTrackerTest {
         assertTrue("换了产物路径应算新进展，实际 $v2", v2 is ProgressTracker.Verdict.Progress)
     }
 
+    /**
+     * 误杀现场：`ls` 一个还没建的目录失败，换条命令再失败——这是找路，不是卡住。
+     * 早先阈值是 2，探索期两步就被掐断。
+     */
     @Test
-    fun `连续两步全失败就停下`() {
+    fun `连续三步全失败才停下`() {
         val tracker = ProgressTracker()
-        tracker.record(listOf(fail("edit_file")))
-        val v = tracker.record(listOf(fail("edit_file")))
-        assertTrue("连续两步失败应停下，实际 $v", v is ProgressTracker.Verdict.Stalled)
+        tracker.record(listOf(fail("run_command")))
+        val second = tracker.record(listOf(fail("run_command")))
+        assertTrue("第二步还不该停，实际 $second", second !is ProgressTracker.Verdict.Stalled)
+        val v = tracker.record(listOf(fail("run_command")))
+        assertTrue("连续三步失败应停下，实际 $v", v is ProgressTracker.Verdict.Stalled)
         assertTrue((v as ProgressTracker.Verdict.Stalled).reason.contains("失败"))
+    }
+
+    @Test
+    fun `关掉停滞检测时连续失败也不停`() {
+        val tracker = ProgressTracker()
+        repeat(6) {
+            val v = tracker.record(listOf(fail("run_command")), stallDetection = false)
+            assertTrue("第 $it 步不该停，实际 $v", v !is ProgressTracker.Verdict.Stalled)
+        }
+        assertEquals(6, tracker.steps)
     }
 
     @Test

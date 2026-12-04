@@ -277,7 +277,9 @@ class SessionAgent(
                 messages.add(ChatMsg.ToolResult(call.id, records[i].result))
             }
 
-            val verdict = tracker.record(records)
+            // 停滞判定可以关（设置里的「停滞自动停止」）：探索期的连续失败
+            // 是正常步态，把它判成卡住等于提前收工。关掉后仍受 hardCeiling 约束。
+            val verdict = tracker.record(records, stallDetection = config.stallGuard)
             // 单轮跑久了也要收一收：这一步的工具输出动辄几万字符，而下次请求要把
             // 本轮全部工具结果重发一遍。只折**较早**的那几次，最近几步原样留着——
             // 模型正在用的那几条线索不能被抽走。

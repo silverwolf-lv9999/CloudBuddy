@@ -20,10 +20,17 @@ package cn.cloudbuddy.app.data.agent
  * - 同一个工具、同样的参数反复调 → 第 2 步起没有新指纹 → 累计无进展
  * - 连续 3 步无新指纹 → 判定停滞
  *
- * 另一条独立判据：连续 2 步**全部失败**。这种步态不一定表现为「无新指纹」
+ * 另一条独立判据：连续 3 步**全部失败**。这种步态不一定表现为「无新指纹」
  * （失败的调用根本不进指纹），但同样是卡住 —— 通常是参数写错或环境不对，重试也没用。
+ *
+ * 早先这里是 2 步。2 步在探索期太紧：`ls` 一个还没建的目录、探测哪个包管理器可用，
+ * 都会连续失败两次，而这不是卡住，是在找路。阈值可以经 [failedLimit] 调整，
+ * 整条判据也能由调用方（设置里的「停滞自动停止」）关掉。
  */
-class ProgressTracker(private val stallThreshold: Int = DEFAULT_THRESHOLD) {
+class ProgressTracker(
+    private val stallThreshold: Int = DEFAULT_THRESHOLD,
+    private val failedLimit: Int = FAILED_STREAK_LIMIT,
+) {
 
     /** 已经出现过的进展指纹 */
     private val seen = HashSet<String>()
@@ -71,7 +78,7 @@ class ProgressTracker(private val stallThreshold: Int = DEFAULT_THRESHOLD) {
         seen += fresh
 
         allFailedStreak = if (allFailed) allFailedStreak + 1 else 0
-        if (stallDetection && allFailedStreak >= FAILED_STREAK_LIMIT) {
+        if (stallDetection && allFailedStreak >= failedLimit) {
             return Verdict.Stalled("连续 $allFailedStreak 步的工具调用全部失败，已停下。")
         }
 
@@ -94,6 +101,6 @@ class ProgressTracker(private val stallThreshold: Int = DEFAULT_THRESHOLD) {
         const val DEFAULT_THRESHOLD = 3
 
         /** 连续全部失败的步数阈值 */
-        const val FAILED_STREAK_LIMIT = 2
+        const val FAILED_STREAK_LIMIT = 3
     }
 }
