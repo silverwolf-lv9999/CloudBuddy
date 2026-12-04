@@ -1,18 +1,19 @@
 # CloudBuddy 架构评审与目标结构
 
-> 评审对象：1.0.7（单模块 `:app`，8 570 行 Kotlin，33 个源文件）
+> **这份文档的性质**：1.0.7 时做的一次完整评审（诊断 + 目标 + 迁移路线），之后每次结构调整
+> 都在文末的「进度」一节回填。**正文里的行号与文件长度是评审当时的证据，不要当现状引用**；
+> 现状看每节开头的状态标记与文末进度。
+>
+> **现状（1.7.8，2026-12）**：38 457 行 / 154 个 Kotlin 文件 / 1 527 项 JVM 单测。
+> `data/` 已按领域分成 8 个子包（agent / session / sandbox / settings / skill / net / model / util），
+> `ui/components` 已按职责拆开，`data/AskParsing` 把两条提问通道的解析合并成一份。
+> **入口仍是 `BuddyRepository` 一个（3 947 行），`AppUiState` 仍是全屏共用，仍没有 ViewModel。**
+> 也就是说第二节的 P0-1 / P0-2 / P0-3 原样成立，第四节第 1 步已做、第 2–4 步未做。
 
 > 参照标尺：Google 官方架构建议、Now in Android 模块化实践、android/ai-samples 的
 > AI 应用分层、GetStream gemini-android 的聊天型 App 组织方式。
 > 结论：**分层方向没错（data / ui 两包），但边界的粒度停留在"技术分层"，没有落到"职责分层"**。
 > 三个文件承担了本该由十几个类分担的工作：`BuddyRepository`、`AppUiState`、`ChatScreen`。
->
-> **现状（1.6.2，2026-11）**：29 384 行 / 115 个 Kotlin 文件 / 367 项单测（base 档 331）。
-> `ui/components` 已按职责拆开（`Timeline` 投影、`ChatParts` 气泡、`ChainOfThought` 步骤行、
-> `ToolKind` 分类、`Markdown` 解析），`data/` 从一个文件长到 41 个，但**入口仍是
-> `BuddyRepository` 一个**，`AppUiState` 仍是全屏共用。也就是说下面第三节的目标结构、
-> 第四节的迁移路线**都还没做**，诊断（P0-1 ~ P1-3）依然成立。
-> 文中的行号与文件长度停留在 1.0.7，只作证据，不要当现状引用。
 
 ---
 
@@ -42,7 +43,10 @@ Google 官方对这类规模的说法很明确：
 
 ## 二、现状诊断（都是可指到行的具体问题）
 
-### P0-1 上帝对象：`BuddyRepository`（824 行，8 个关注点）
+> **状态（1.7.8）**：仍在。`data/` 已按领域分包，但入口还是它一个，行数从 824 涨到 **3 947**。
+> 分包解决的是「找文件」，没解决「改一处要读四千行」。
+
+### P0-1 上帝对象：`BuddyRepository`（评审时 824 行，8 个关注点）
 
 ```text
 BuddyRepository
@@ -66,6 +70,9 @@ Repository（协调者）
    └── LocalDataSource（存储）
 ```
 
+> **状态（1.7.8）**：仍在，字段数只增不减（压缩状态、终端标签、待办都挂进来了）。
+> 每次 `copy()` 仍然让全部屏幕重组。
+
 ### P0-2 上帝状态：`AppUiState`（约 40 个字段，服务全部 6 个屏幕）
 
 登录态、会话列表、当前消息、模型、积分、签到、成长值、工作区提示、步骤折叠表……
@@ -73,6 +80,8 @@ Repository（协调者）
 
 - 任何一次 `copy()` 都让**所有** `collectAsStateWithLifecycle` 的屏幕重组（1.0.2 修的抖动就是这个根因的早期症状）；
 - 聊天页和设置页的状态生命周期被强行绑定——退出会话时会把 `stepsExpanded` 一并清掉，正是因为共用一个容器。
+
+> **状态（1.7.8）**：仍在。屏幕里依旧是 `scope.launch { repo.xxx() }`。
 
 ### P0-3 没有 ViewModel：Composable 直接持有 Repository
 
@@ -83,11 +92,16 @@ Repository（协调者）
 - 现状导致：旋转屏幕/进程恢复时没有状态容器可复原，所有状态只能活在 Repository 里，
   而 Repository 是 Application 单例——于是"屏幕状态"变成了"全局状态"。
 
-### P1-1 UI 文件过长：`ChatScreen.kt` 906 行
+> **状态（1.7.8）**：更长了，**1 258 行**。压缩状态行、调色盘入口、`/` 命令提示都加在这里。
+
+### P1-1 UI 文件过长：`ChatScreen.kt`（评审时 906 行）
 
 一个文件里打包了 `ChatScreen`、`EarlierRow`、`ArtifactStrip`、`AskCard`、
 `Composer`、`ModelDialog`，还有 `readAttachment(context, uri)`（Android `ContentResolver` 逻辑）。
 这是"UI 层写业务"的典型：附件读取属于 data 层，不该出现在 screen 文件里。
+
+> **状态（1.7.8）**：部分改善——发版走 GitHub Actions（tag 触发，含 `verify.sh` 全流程），
+> 但**仍无 version catalog、无 PR 级 CI、无 ktlint/detekt**，规范还是靠人记。
 
 ### P1-2 构建配置不规范
 
@@ -95,6 +109,9 @@ Repository（协调者）
   依赖升级要全文搜索；
 - 无 convention plugin（单模块阶段不需要，但 catalog 现在就该有）；
 - 无 ktlint/detekt、无 CI 工作流，规范只靠人记。
+
+> **状态（1.7.8）**：项数从 57 涨到 **1 527**，分布仍是「纯逻辑多、交互少」——
+> 因为没有 ViewModel，发送/停止/切模型这类交互依然只能靠真机点。
 
 ### P1-3 测试覆盖偏科
 
@@ -105,6 +122,11 @@ Repository（协调者）
 ---
 
 ## 三、目标结构（单模块内的垂直切片）
+
+> **实际落地与这份蓝图有出入**：1.7.8 落地的分包是
+> `data/{agent,session,sandbox,settings,skill,net,model,util}`，没有 `core/`、也没有 `feature/`
+> （`ui/` 仍是屏幕 + 组件两包）。差异的原因写在文末「进度」里——分组按**这个项目的实际领域**
+> 切，而不是照抄 Now in Android 的 core/feature 命名。下面的树作为**方向**看，不要当目录说明。
 
 不新增 Gradle 模块，只重排包。依赖方向严格单向：`feature → data → core`。
 
@@ -196,6 +218,8 @@ ViewModel 通过 `viewModel { ChatViewModel(container.agent, ...) }` 拿依赖�
 
 ## 四、迁移路线（每步都可独立编译、独立回滚）
 
+> **进度（1.7.8）**：第 1 步做了（分包），第 2–5 步未做。每步的状态见文末「进度」表。
+
 ### 第 1 步 · 纯搬运（不改一行逻辑，风险最低）
 
 1. 建 `core/{network,model,util,designsystem}`、`data/{auth,session,agent,sandbox,billing}`、
@@ -256,9 +280,33 @@ class BuddyRepository(container: AppContainer) {   // 过渡期门面，逐步�
 
 改完之后，一个新加入的人应该能在 60 秒内回答：
 
-1. 想改聊天输入框，去哪个文件？（`feature/chat/components/Composer.kt`）
+1. 想改聊天输入框，去哪个文件？（现在还在 `ui/screens/ChatScreen.kt` 里，没拆出去——见 P1-1）
 2. 想加一个接口，需要动几处？（`data/<领域>/<X>Api.kt` + 对应 Repository，不碰 UI）
 3. 这个屏幕有哪些状态？（只看 `ChatUiState.kt`，一个文件）
 4. 能不能在 UI 层直接发网络请求？（编译期/评审期都能拦住：UI 不依赖 `CloudHttp`）
 
 能回答这四问，结构就算规范了；做不到，模块拆得再多也没用。
+
+---
+
+## 七、进度（按版本回填）
+
+| 步骤 | 状态 | 版本 | 备注 |
+|---|---|---|---|
+| `data/` 按领域分包 | ✅ 已做 | 1.7.8 | 50 个文件 → 8 个子包；`git mv` 保留历史，只改 `package` / `import` 两种行 |
+| `ui/components` 按职责拆 | ✅ 已做 | 1.6.2 前后 | `Timeline` 投影 / `ChatParts` 气泡 / `Markdown` 解析 / `ToolKind` 分类 |
+| 两条提问通道解析合并 | ✅ 已做 | 1.0.8 | `data/util/AskParsing.kt`，一处规则两个通道共用 |
+| 第 2 步 · 拆 `BuddyRepository` | ⏳ 未做 | — | 仍是 3 947 行的唯一入口 |
+| 第 3 步 · ViewModel + 每屏 UiState | ⏳ 未做 | — | `AppUiState` 仍全屏共用 |
+| 第 4 步 · version catalog / ktlint / PR 级 CI | ⏳ 未做 | — | 只有 tag 触发的发版 CI |
+| 第 5 步 · 评估拆 Gradle 模块 | ⏳ 未做 | — | 触发条件未出现：仍是单人、全量编译 ~1 分钟 |
+
+### 分包为什么没照抄 core/feature
+
+蓝图里那套 `core/{network,model,util,designsystem}` + `feature/{chat,...}` 是 Now in Android
+的命名习惯，它成立的前提是「多个 feature 共享 core」。这个项目只有一个 `:app` 模块、
+屏幕之间几乎不共享状态，硬套会得到 `core/model` 里混着 `ChatMessage` 与 `Account`、
+`feature/chat` 里混着投影与气泡——分组名字对了，边界反而更糊。
+
+按**数据来源**切更贴近实际改动方式：改协议去 `agent`、改落盘去 `session`、改沙箱命令去 `sandbox`。
+一个文件归哪个包，取决于「改它的时候你脑子里在想哪件事」，而不是它在架构图上的位置。

@@ -13,7 +13,8 @@
 
 - 每次内容变化都要同时升 `app/build.gradle.kts` 里的 `versionCode` 与 `versionName`，不能复用旧号。
 - 产物归档到 `dist/CloudBuddy-<versionName>-debug.apk`，并用 `aapt2 dump badging` + `apksigner verify` 校验。
-- 同步更新 `README.md` 的产物块与 `docs/FIXLOG.md` 的版本章节。
+- 同步更新 `README.md` 的功能与版本、`docs/fixlog/v1.7-current.md`（追加到末尾）、
+  `docs/releases/v<版本>.md` 与 `docs/CHANGELOG.md`。
 
 ## 代码
 

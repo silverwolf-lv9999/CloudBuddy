@@ -53,8 +53,9 @@ android {
         // 1.7.5：停滞自动停止可关闭，连续全部失败的阈值 2 → 3（探索期两步失败很常见）。
         // 1.7.6：主题换成 MD3 调色盘——选一个种子色，整套深浅配色由它算出来。
         // 1.7.7：工具开始执行时就把上一段正文定稿，不再挂着打字光标。
-        versionCode = 63
-        versionName = "1.7.7"
+        // 1.7.8：内部结构整理——data 包按领域分成 8 个子包，文档分卷。无行为变化。
+        versionCode = 64
+        versionName = "1.7.8"
         vectorDrawables { useSupportLibrary = true }
     }
 

@@ -1,7 +1,7 @@
 # 开发记录
 
 > **这份笔记停留在 1.0.x**（调研结论、构建环境、早期待验证项）。后续版本的结论以
-> `docs/FIXLOG.md`（改了什么、为什么）和 `docs/PERFLOG.md`（性能排查）为准；
+> [fixlog/](fixlog/README.md)（改了什么、为什么）和 [PERFLOG.md](PERFLOG.md)（性能排查）为准；
 > `docs/ARCHITECTURE.md` 头部有当前代码规模。下面的「待真机验证」多数已经过真机复核。
 
 ## 1. 调研

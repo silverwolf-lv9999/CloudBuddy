@@ -132,31 +132,34 @@ release APK（`verify.sh` 里的证书 DN 校验通过，证明用的是正式�
 
 | 文件 | 写什么 |
 |---|---|
-| `README.md` | 「功能」列表 + 「产物」块的版本号与 sha256 |
-| `docs/FIXLOG.md` | 追加 `# <版本> · <一句话>` 章节：现象 / 根因 / 改法 / 验证 |
+| `README.md` | 「功能」列表（用户能感觉到的） + 「三个发行包」块的当前版本号 |
+| `docs/fixlog/v1.7-current.md` | **追加到末尾**：现象 / 根因 / 改法 / 测试。不要新建文件 |
+| `docs/releases/v<版本>.md` | 这一版用户能感觉到什么。CI 会把它作为 Release 正文 |
+| `docs/CHANGELOG.md` | 版本历史表加一行（版本 / versionCode / 一句话 / 单测数） |
 | `docs/PERFLOG.md` | 只有涉及性能时写，记录改动前后判断依据 |
 
+`docs/FIXLOG.md` 已经不是正文，只是指向 `fixlog/` 的指路页，**不要往里写**。
+
 **边做边写，不要最后一次性补**。每完成一个可验证的步骤就追加一条现象/结论；
-上下文被截断时，`docs/FIXLOG.md` 最后一条是唯一能把工作接回来的东西。
+上下文被截断时，`docs/fixlog/v1.7-current.md` 的最后一条是唯一能把工作接回来的东西。
 
 章节模板（照抄结构，别写成流水账）：
 
 ```markdown
-# 1.0.x · <一句话说清是什么坏了>
+## <用户看到的现象，一句话>（v1.x.y）
 
-## 背景
-什么场景下暴露的，用户原话怎么说的。
+## 现象
+什么场景下暴露的，用户原话怎么说的。不要写「某功能异常」。
 
 ## 根因
-贴出坏掉的那几行代码。要能让下一个人判断「我这个改动会不会又踩回来」。
+能指到具体函数 / 变量 / 时序。写「closeStream 只在 append 时调用」，
+不要写「状态管理有问题」。
 
 ## 改法
 关键决策 + 为什么不用另一种做法（被否过的那条尤其要写，否则会被改回去）。
 
-## 验证（1.0.x）
-- 三件套结果、单测数、新增用例名
-- APK 版本 / versionCode / sha256
-- **未做真机验证的部分**，以及靠代码路径保证了什么、需要在真机上复核什么
+## 测试
+新增了哪条用例、它锁的是哪个行为。修完才发现测不出来的，也写出来。
 ```
 
 ### 验证口径
@@ -192,11 +195,12 @@ release APK（`verify.sh` 里的证书 DN 校验通过，证明用的是正式�
 
 ## 代码约定
 
-- 包结构：`data/`（协议与状态）+ `ui/`（Compose）。分层评估见 `docs/ARCHITECTURE.md`，
+- 包结构：`data/`（协议与状态，按领域分 agent / session / sandbox / settings / skill / net / model / util
+  八个子包）+ `ui/`（Compose）。新文件按「改它的时候在想哪件事」归包。分层评估见 `docs/ARCHITECTURE.md`，
   **当前不建议引入 Hilt 或拆 Gradle 模块**，别自作主张加。
 - 状态单一出口：`BuddyRepository` 持有 `StateFlow<AppUiState>`，Compose 只 `collect`。
 - ACP 事件 → `AcpReducer`（纯状态机，可单测）→ 快照 → UI。**解析和归约逻辑必须写成纯函数**，
-  不要塞进 Composable，否则没法测（`Timeline.kt`、`AskParsing.kt` 是范例）。
+  不要塞进 Composable，否则没法测（`ui/components/Timeline.kt`、`data/util/AskParsing.kt` 是范例）。
 - 单测用真的 `org.json`，不要 mock；不引 Robolectric，不写依赖 Android framework 的测试。
 - 新增行为至少配 1 个用例；改协议解析必须同时覆盖旧载荷。
 
@@ -265,8 +269,8 @@ release APK（`verify.sh` 里的证书 DN 校验通过，证明用的是正式�
       条目里的 `mcp.sandbox_url` 是沙箱内网关地址，客户端**不要**把它当 mcpServers 下发。
     - 自定义 MCP（`custom-mcp:` 那类）才是本机配置：web 的 `getMcpServers/toggleMcpServer`
       走本地 agent 适配器，没有云端 REST。客户端只在 `session/new` / `session/load`
-      的 `mcpServers` 里下发，见 `data/McpStore.kt`。
-    技能接口在 `data/SkillApi.kt` 顶部注释；连接器在 `data/ConnectorApi.kt`。
+      的 `mcpServers` 里下发，见 `data/settings/McpStore.kt`。
+    技能接口在 `data/skill/SkillApi.kt` 顶部注释；连接器在 `data/net/ConnectorApi.kt`。
 
 16. **技能市场别再走 `internal_knot-skill`**。2026-11-24 真账号实测：
     `GET /console/agent-gateway/internal_knot-skill/apigw/api/v1/skills/list` 回
@@ -300,7 +304,7 @@ release APK（`verify.sh` 里的证书 DN 校验通过，证明用的是正式�
     另一台设备 / 云端继续跑时，本地一无所知。真机上表现为三种错位：做完还转圈、
     云端在跑却显示已停止且不出新消息、云端在跑还能发消息把上下文弄乱。
     权威来源只有 console 记录：`POST /console/as/conversations/batch-get {ids:[...]}`
-    （官方 `batchGet`，一次一个 id，响应极小）。对账规则在 `data/StateReconciler.kt`
+    （官方 `batchGet`，一次一个 id，响应极小）。对账规则在 `data/agent/StateReconciler.kt`
     （纯函数，有单测）：本地这一轮有流在推时以本地为准；否则采纳云端；
     「有任务 ↔ 没任务」的跨越要额外补一次历史（`silentResync`，重建连接重放）。
     性能约束（用户明确要求不能卡）：后台不轮询（`setForeground` 由 Activity 生命周期驱动）、
@@ -429,14 +433,14 @@ release APK（`verify.sh` 里的证书 DN 校验通过，证明用的是正式�
     源头也堵了：**用空 prompt 建会话时不要把 `prompt` 字段发出去**——
     带 `prompt: ""` 服务端会当成一次真实提问开跑，而这条会话没挂模型，那一轮永远跑不完。
 
-35. **思考参数不是标准字段，而且不能在 ktor 的 client 级钩子里加**。
-    1) Koog 的 `LLMParams.additionalProperties` 会被序列化成嵌套的 `additional_properties`
-    对象（0.6.0 实测），服务端不认；2) Koog 拿到传入的 `HttpClient` 后会 `client.config{}`
-    派生新实例，`HttpSend` 拦截器与 `onRequest` 钩子都会丢——只有 **OkHttp 引擎配置**
-    （`engine { addInterceptor(...) }`）会被继承。所以思考字段统一在
-    `data/CustomLlmClient.kt` 的 `ThinkingInterceptor` 里并进请求体，别处不要再动 body。
-    3) 读 body 用了 `writeTo(buffer)`，原 RequestBody 就废了，必须用读出来的内容重发。
-    4) 档位与写法的对应关系见 `ThinkingParams`：`thinking` 那套关闭要显式发 `disabled`，
+35. **思考参数不是标准字段，各家写法不同**。
+    1.6.0 之前走 Koog，踩过两条：`LLMParams.additionalProperties` 会被序列化成嵌套的
+    `additional_properties` 对象（服务端不认）；Koog 拿到传入的 `HttpClient` 后会 `client.config{}`
+    派生新实例，`HttpSend` 拦截器与 `onRequest` 钩子都会丢，只有 OkHttp 引擎配置能被继承。
+    **现在引擎是自研的**（`full/.../data/ChatStream.kt`），请求体逐字段拼，这两条不再适用——
+    但结论一样：思考字段由 `data/agent/ThinkingParams.fields(...)` 生成后并进请求体，
+    **别处不要再动 body**，否则会出现「设置里显示已附加、实际发出去没有」。
+    档位与写法的对应关系见 `ThinkingParams`：`thinking` 那套关闭要显式发 `disabled`，
     `reasoning_effort` 那套没有「关闭」值（关就一个字都不发），`gpt-4o`/`gpt-4.1`
     收到 `reasoning_effort` 会 400（`looksClassic` 已短路）。
 
@@ -692,14 +696,18 @@ token 权限 repo+workflow（推 workflow 文件的提交必须带 workflow，�
 | E2B envd | 沙箱文件 | `POST {endpoint}/filesystem.Filesystem/ListDir`，头 `Connect-Protocol-Version: 1` |
 
 提问相关：`questions` 数组可能 1~4 个，`multiSelect` 表示多选；权限确认只有 `options`
-没有正文（`kind` 是 `allow_once` 这类机器值）。解析统一在 `data/AskParsing.kt`。
+没有正文（`kind` 是 `allow_once` 这类机器值）。解析统一在 `data/util/AskParsing.kt`。
 
 ## 文档地图
 
+先看 `docs/README.md`（文档地图，每份文档只回答一类问题）。
+
 | 文件 | 什么时候读 |
 |---|---|
+| `docs/README.md` | 不确定某件事该查哪份时，从这里进 |
 | `docs/protocol.md` | 动网络层之前 |
-| `docs/FIXLOG.md` | 改某个模块之前，先看它以前怎么坏的 |
+| `docs/fixlog/` | 改某个模块之前，先看它以前怎么坏的（索引在 `fixlog/README.md`） |
+| `docs/CHANGELOG.md` | 需要版本号与 versionCode 的对应关系时 |
 | `docs/PERFLOG.md` | 做性能相关改动 |
-| `docs/ARCHITECTURE.md` | 想重排包结构、加 ViewModel 之前（含结论：现在不拆模块） |
-| `docs/NOTES.md` | 零散排查记录 |
+| `docs/ARCHITECTURE.md` | 想重排包结构、加 ViewModel 之前（含进度表与「现在不拆模块」的结论） |
+| `docs/NOTES.md` | 1.0.x 时代的调研记录，**已冻结**，只作历史 |
