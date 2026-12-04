@@ -49,8 +49,9 @@ android {
         // 1.7.2：压缩的第三档从「单轮步数」换成「模型输出次数」（中转站按会话限制的是
         // 请求次数），到点整体压缩并清零；新增 `/compact` 手动命令。
         // 1.7.3：压缩期间在时间轴末尾显示「正在压缩」状态行（压完收回，换成摘要卡）。
-        versionCode = 59
-        versionName = "1.7.3"
+        // 1.7.4：修时间轴错位——正文后面那一步的思考被提到了正文上方。
+        versionCode = 60
+        versionName = "1.7.4"
         vectorDrawables { useSupportLibrary = true }
     }
 

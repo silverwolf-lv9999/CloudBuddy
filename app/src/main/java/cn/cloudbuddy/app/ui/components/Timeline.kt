@@ -60,6 +60,12 @@ sealed interface ChatItem {
  * [FoldMode.BODY]（只折思考与工具）：
  * 5. 一轮里连续的思考 / 工具调用合成一个 [ChatItem.Steps]；
  * 6. 助手正文一律独立显示，包括任务过程中陆续输出的段落——这正是两种模式的差别。
+ *
+ * **显示顺序一律等于消息顺序**：这里的投影只做「露出还是折叠」的取舍，不移动任何消息。
+ * 曾经有过一次例外（把尾部思考提到正文上方），是为了掩盖「服务端把 reasoning 放在
+ * 文本之后发」的观感问题；但消息流里只有到达顺序、没有「这条思考属于哪一步」，
+ * 一旦要挪就只能靠推断，而推断在流式乱序到达时必然出错：下一步的推理被搬到上一句
+ * 正文上方（1.7.4）。现在顺序就是数据本身，不再猜。
  */
 fun projectTimeline(
     messages: List<ChatMessage>,
@@ -103,20 +109,17 @@ private fun projectWholeTurn(
     } else {
         turnMessages.indexOfLast { it.isAnswerText() }
     }
-    // 有些服务端把 reasoning 放在正文之后发（见 [liftTrailingThoughts]），
-    // 落库顺序就是「答完了才想」，显示顺序在这里按语义纠正。
-    val ordered = liftTrailingThoughts(turnMessages, displayIndex)
     val answerId = displayIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
     val footerId = footerIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
     var stepsEmitted = false
-    ordered.forEach { message ->
+    turnMessages.forEach { message ->
         when {
             message.role == ChatRole.USER -> items += ChatItem.Single(message)
             message.id == answerId ->
                 items += ChatItem.Single(message, finalAnswer = message.id == footerId)
             stepsEmitted -> Unit
             else -> {
-                val steps = ordered.filter { it.id != answerId && it.role != ChatRole.USER }
+                val steps = turnMessages.filter { it.id != answerId && it.role != ChatRole.USER }
                 items += ChatItem.Steps(message.turn, steps)
                 stepsEmitted = true
             }
@@ -132,8 +135,6 @@ private fun projectBodyPreservingTurn(
     // 这一轮的最后一段正文才是「最终回答」：底部操作区只给它，中间段落照常显示
     // 但不挂分隔线与复制入口，否则一条回答被切成好几截。
     val finalIndex = finalAnswerIndex(turnMessages, finished)
-    val lastAnswer = if (finalIndex >= 0) finalIndex else turnMessages.indexOfLast { it.isAnswerText() }
-    val ordered = liftTrailingThoughts(turnMessages, lastAnswer)
     val finalId = finalIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
     var buffer = mutableListOf<ChatMessage>()
     var ordinal = 0
@@ -142,7 +143,7 @@ private fun projectBodyPreservingTurn(
         items += ChatItem.Steps(turnMessages.first().turn, buffer.toList(), ordinal++)
         buffer = mutableListOf()
     }
-    ordered.forEach { message ->
+    turnMessages.forEach { message ->
         when (message.role) {
             // 用户消息与正文都要露出来；正文之前的思考/工具先结算成一条折叠条。
             ChatRole.USER, ChatRole.ASSISTANT -> {
@@ -155,31 +156,6 @@ private fun projectBodyPreservingTurn(
     flush()
 }
 
-/**
- * 把「拖在正文后面的思考」挪到这段正文之前。
- *
- * 正常顺序是「先想、再答」，但 Responses 协议下 reasoning 事件何时发由服务端决定：
- * 有些实现（以及一部分中转）把 reasoning delta 放在文本 delta 之后统一发。
- * 数据层按到达顺序落库，界面上就成了「回答已经写完，思考才转出来」——
- * 折叠条跑到最终回答**下面**，看起来像是下一轮的步骤，而这一轮的过程凭空消失了。
- *
- * 只挪思考、不挪工具：工具调用的顺序就是执行顺序，挪了会让时间轴说谎；
- * 而思考的位置只表达「答之前想了什么」，前置是它本来的语义。
- * 只改显示，不动落库数据。
- */
-private fun liftTrailingThoughts(list: List<ChatMessage>, answerIndex: Int): List<ChatMessage> {
-    if (answerIndex < 0 || answerIndex >= list.lastIndex) return list
-    val tail = list.subList(answerIndex + 1, list.size)
-    val thoughts = tail.filter { it.role == ChatRole.THOUGHT }
-    if (thoughts.isEmpty()) return list
-    return buildList {
-        addAll(list.subList(0, answerIndex))
-        addAll(thoughts)
-        add(list[answerIndex])
-        tail.filterTo(this) { it.role != ChatRole.THOUGHT }
-    }
-}
-
 /** 这是一段要露出来的正文（不是失败留痕）。流式中的也算，用户要看着它长出来。 */
 private fun ChatMessage.isAnswerText(): Boolean =
     role == ChatRole.ASSISTANT && text.isNotBlank() && !failed
@@ -187,27 +163,27 @@ private fun ChatMessage.isAnswerText(): Boolean =
 /**
  * 这一轮里哪一条才是「最终回答」，没有则返回 -1。
  *
+ * 判断只依赖**消息顺序本身**，不做任何位置推断：这一轮最后一段正文就是结论，
+ * 尾部拖着的思考不改变这个事实——它只说明服务端把 reasoning 事件放在了文本之后，
+ * 那是真实顺序，不该被搬走（搬错了就是 1.7.4 那个"下一步的思考跑到上一句正文上方"）。
+ *
  * 三个条件缺一不可：
  * 1. **这一轮已经结束**——进行中的那一轮最后一段正文只是过程叙述，
  *    给它挂「复制全部」，用户复制到的是半截话（见 [projectTimeline] 的说明）；
- * 2. **它是这一轮的最后一个条目**——后面还跟着工具调用，说明模型当时还在干活，
- *    这句话不是结论；整轮以工具调用收尾（失败 / 被中断）时也不该有复制入口；
- * 3. **它不是流式、不是失败留痕**——流式期间正文每个分片都在重排，
- *    操作区会跟着上下跳；失败留痕是错误提示，不是模型说的话。
+ * 2. **它之后没有工具调用、也没有失败留痕**——后面还有工具说明模型当时在干活，
+ *    这句话不是结论；失败留痕说明这轮没跑完（整轮以工具调用 / 失败收尾时也不该有复制入口）；
+ * 3. **它不是流式、不是失败留痕、不是摘要**——流式期间正文每个分片都在变，
+ *    操作区会跟着上下跳；失败留痕是错误提示，不是模型说的话；摘要长得像回答，
+ *    但它是「之前几十轮的概括」，给它挂「复制全部」会把一份摘要当成模型刚说的话复制走。
  */
 private fun finalAnswerIndex(turnMessages: List<ChatMessage>, finished: Boolean): Int {
     if (!finished) return -1
-    // 尾部拖着的思考不算「最后一个条目」：它既不是回答，也不代表模型还在干活。
-    // 有些服务端（Responses 的一部分实现 / 中转）把 reasoning 事件放在文本之后发，
-    // 用 last() 判断会让这一轮白白丢掉最终回答——正文下面既没有分隔线也没有复制入口。
-    val index = turnMessages.indexOfLast { it.role != ChatRole.THOUGHT }
+    val index = turnMessages.indexOfLast { it.isAnswerText() }
     if (index < 0) return -1
-    val last = turnMessages[index]
-    if (last.role != ChatRole.ASSISTANT) return -1
-    if (last.failed || last.streaming || last.text.isBlank()) return -1
-    // 压缩摘要长得像回答，但它是「之前几十轮的概括」，不是这一轮的结论：
-    // 给它挂「复制全部」会把一份摘要当成模型刚说的话复制走。
-    if (last.summary) return -1
+    val answer = turnMessages[index]
+    if (answer.streaming || answer.summary) return -1
+    val rest = turnMessages.subList(index + 1, turnMessages.size)
+    if (rest.any { it.role == ChatRole.TOOL || it.failed }) return -1
     return index
 }
 

@@ -481,13 +481,15 @@ class TimelineProjectionTest {
         assertEquals(listOf("a0"), finals.map { it.message.id })
     }
     /**
-     * 思考事件晚于正文到达时（Responses 的部分实现就是这样），折叠条不能掉到回答下面。
+     * 顺序就是数据：服务端把 reasoning 放在文本之后发，思考就显示在回答之后。
      *
-     * 数据层按到达顺序落库，顺序是「正文 → 思考」；显示上必须还原成「思考 → 正文」，
-     * 否则用户看到的是一条悬在最终回答后面、看起来属于下一轮的步骤条。
+     * 曾经这里会把这条思考提到回答上方，好让它看起来像「先想、再答」。那是显示层
+     * 对位置的**推断**，而消息流里只有到达顺序、没有「这条思考属于哪一步」——
+     * 推断落到「正文 → 思考 → 工具」这种材料上，就把下一步的推理搬到了上一句正文
+     * 之前（1.7.4）。现在一律不搬：真实顺序是什么样，界面就是什么样。
      */
     @Test
-    fun `thought arriving after the answer still shows before it`() {
+    fun `thought arriving after the answer stays after it`() {
         val messages = listOf(
             msg("u0", ChatRole.USER, "测试", turn = 0),
             msg("a0", ChatRole.ASSISTANT, "收到，测试正常。", turn = 0),
@@ -499,10 +501,10 @@ class TimelineProjectionTest {
             val singleAt = items.indexOfFirst { it is ChatItem.Single && it.message.id == "a0" }
             val stepsAt = items.indexOfFirst { it is ChatItem.Steps }
             assertTrue("$mode 下应当有折叠条", stepsAt >= 0)
-            assertTrue("$mode 下折叠条应在回答之前，实际 $items", stepsAt < singleAt)
+            assertTrue("$mode 下折叠条应在回答之后，实际 $items", stepsAt > singleAt)
             assertEquals("a0", (items[singleAt] as ChatItem.Single).message.id)
+            // 最终回答的判定不受尾部思考影响：它后面没有工具，这轮就是答完了。
             assertTrue("$mode 下回答仍是最终回答", (items[singleAt] as ChatItem.Single).finalAnswer)
-            // 思考没有被丢掉，只是挪了位置
             assertEquals(
                 listOf("t0"),
                 (items[stepsAt] as ChatItem.Steps).steps.map { it.id }
@@ -510,7 +512,13 @@ class TimelineProjectionTest {
         }
     }
 
-    /** 工具调用不跟着挪：它是执行顺序，挪了时间轴就说谎。 */
+    /**
+     * 工具调用与它后面那段思考都留在正文之后——这就是真实发生的顺序。
+     *
+     * 早先这里会把尾部思考无条件提到正文上方，于是「正文 → 工具 → 下一步的思考」
+     * 被显示成「思考 → 正文 → 工具」：点开那段思考，里面讲的是接下来要跑的命令，
+     * 位置却在这句正文之前（1.7.4）。现在显示层不做任何移动。
+     */
     @Test
     fun `tool calls keep their place after the answer`() {
         val messages = listOf(
@@ -527,7 +535,78 @@ class TimelineProjectionTest {
                 is ChatItem.Steps -> item.steps.map { it.id }.joinToString(",")
             }
         }
-        // 思考挪到正文前，工具仍留在正文后
-        assertEquals(listOf("u0", "t0", "a0", "c0"), ids)
+        // 思考与工具留在正文之后，顺序都是它们真实发生的顺序
+        assertEquals(listOf("u0", "a0", "c0,t0"), ids)
+    }
+
+    /**
+     * 正文后面紧跟「下一步」的思考与工具：三者保持真实顺序。
+     *
+     * 服务端把 reasoning 放在 content 之后发，所以落库顺序是
+     * 「工具 → 正文 → 思考 → 工具」。这段思考是为最后那次调用而想的，
+     * 显示顺序必须原样是「正文 → 思考 → 工具」。
+     */
+    @Test
+    fun `正文后面那一步的思考留在正文下方`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "装环境", turn = 0),
+            msg("c0", ChatRole.TOOL, "运行命令 · time curl", turn = 0, toolState = ToolState.DONE),
+            msg("a0", ChatRole.ASSISTANT, "网络情况：镜像可用，开始装 SDK", turn = 0),
+            msg("t0", ChatRole.THOUGHT, "接着量一下下载延迟", turn = 0),
+            msg("c1", ChatRole.TOOL, "运行命令 · time curl", turn = 0, toolState = ToolState.RUNNING),
+        )
+
+        val items = projectTimeline(messages, FoldMode.BODY)
+        val ids = items.map { item ->
+            when (item) {
+                is ChatItem.Single -> item.message.id
+                is ChatItem.Steps -> item.steps.map { it.id }.joinToString(",")
+            }
+        }
+        assertEquals(listOf("u0", "c0", "a0", "t0,c1"), ids)
+    }
+
+    /**
+     * 正文已经不止一段时，尾部那段思考留在原地。
+     *
+     * 它讲的是**接下来要干什么**，位置紧跟着它前面那句正文。
+     * 早先「思考晚到要上提」的规则在这里会把下一步的想法搬到上一句正文之前。
+     */
+    @Test
+    fun `多段正文之后的思考留在原地`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "装环境", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "我先看看网络", turn = 0),
+            msg("c0", ChatRole.TOOL, "运行命令 · curl", turn = 0, toolState = ToolState.DONE),
+            msg("a1", ChatRole.ASSISTANT, "网络情况：镜像可用，开始装 SDK", turn = 0),
+            msg("t0", ChatRole.THOUGHT, "接着量一下下载延迟", turn = 0),
+        )
+
+        val items = projectTimeline(messages, FoldMode.BODY)
+        val ids = items.map { item ->
+            when (item) {
+                is ChatItem.Single -> item.message.id
+                is ChatItem.Steps -> item.steps.map { it.id }.joinToString(",")
+            }
+        }
+        assertEquals(listOf("u0", "a0", "c0", "a1", "t0"), ids)
+    }
+
+    /** 整轮折叠只折过程、不排顺序：组内是真实发生顺序，组落在它第一个成员的位置。 */
+    @Test
+    fun `整轮折叠时组内顺序保持真实发生顺序`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "装环境", turn = 0),
+            msg("c0", ChatRole.TOOL, "运行命令 · time curl", turn = 0, toolState = ToolState.DONE),
+            msg("a0", ChatRole.ASSISTANT, "网络情况：镜像可用，开始装 SDK", turn = 0),
+            msg("t0", ChatRole.THOUGHT, "接着量一下下载延迟", turn = 0),
+            msg("c1", ChatRole.TOOL, "运行命令 · time curl", turn = 0, toolState = ToolState.RUNNING),
+        )
+
+        val items = projectTimeline(messages, FoldMode.WHOLE)
+        val steps = items.filterIsInstance<ChatItem.Steps>().single()
+        assertEquals(listOf("c0", "t0", "c1"), steps.steps.map { it.id })
+        val single = items.filterIsInstance<ChatItem.Single>().last()
+        assertEquals("a0", single.message.id)
     }
 }
