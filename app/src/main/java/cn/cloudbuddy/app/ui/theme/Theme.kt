@@ -4,66 +4,16 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
-
-private val Brand = Color(0xFF0B63F6)
-private val BrandDark = Color(0xFF9EC0FF)
-private val Ink = Color(0xFF0E1524)
-private val Cloud = Color(0xFFF6F8FC)
-
-private val LightScheme = lightColorScheme(
-    primary = Brand,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFDCE7FF),
-    onPrimaryContainer = Color(0xFF001A43),
-    secondary = Color(0xFF3F5C8C),
-    secondaryContainer = Color(0xFFE4ECFB),
-    onSecondaryContainer = Color(0xFF10203A),
-    tertiary = Color(0xFF0E8172),
-    tertiaryContainer = Color(0xFFC8F3EA),
-    background = Cloud,
-    onBackground = Ink,
-    surface = Color.White,
-    onSurface = Ink,
-    surfaceVariant = Color(0xFFEDF1F8),
-    onSurfaceVariant = Color(0xFF57637A),
-    outline = Color(0xFFC8D0DE),
-    outlineVariant = Color(0xFFE2E8F1),
-    error = Color(0xFFB3261E),
-    errorContainer = Color(0xFFF9DEDC)
-)
-
-private val DarkScheme = darkColorScheme(
-    primary = BrandDark,
-    onPrimary = Color(0xFF00286B),
-    primaryContainer = Color(0xFF0B3E92),
-    onPrimaryContainer = Color(0xFFDCE7FF),
-    secondary = Color(0xFFB4C7E8),
-    secondaryContainer = Color(0xFF2A3A55),
-    onSecondaryContainer = Color(0xFFDCE7FF),
-    tertiary = Color(0xFF7FD8C8),
-    tertiaryContainer = Color(0xFF005147),
-    background = Color(0xFF0D1117),
-    onBackground = Color(0xFFE6EAF2),
-    surface = Color(0xFF141A23),
-    onSurface = Color(0xFFE6EAF2),
-    surfaceVariant = Color(0xFF1E2632),
-    onSurfaceVariant = Color(0xFFA9B5C7),
-    outline = Color(0xFF3A4557),
-    outlineVariant = Color(0xFF2A333F),
-    error = Color(0xFFFFB4AB),
-    errorContainer = Color(0xFF8C1D18)
-)
 
 private val AppTypography = Typography(
     displaySmall = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold, fontSize = 30.sp, lineHeight = 36.sp),
@@ -78,18 +28,33 @@ private val AppTypography = Typography(
     labelSmall = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 15.sp)
 )
 
+/**
+ * 应用主题。
+ *
+ * 配色的三个来源，优先级从高到低：
+ * 1. **壁纸取色**（`dynamicColor=true`，Android 12+）：交给系统，跟着壁纸走；
+ * 2. **种子色**（`seed`）：由它算出整套 MD3 配色，深浅两套都算；
+ * 3. 种子色认不出来时回到品牌蓝（见 [ThemeSeed.resolve]），不会没有配色。
+ *
+ * 这里不再保留一份手调的 ColorScheme：两份真值迟早会不一致——
+ * 用户换了调色盘却发现自己改的那些角色没跟着变，是这类项目最常见的毛病。
+ */
 @Composable
 fun CloudBuddyTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = true,
+    seed: Color = ThemePreset.default.seed,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val scheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        darkTheme -> DarkScheme
-        else -> LightScheme
+    // 一次配色生成要跑几十次色彩空间转换，别在每帧重组里重算。
+    val scheme = remember(darkTheme, dynamicColor, seed) {
+        when {
+            dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            darkTheme -> md3DarkScheme(seed)
+            else -> md3LightScheme(seed)
+        }
     }
     MaterialTheme(colorScheme = scheme, typography = AppTypography, content = content)
 }

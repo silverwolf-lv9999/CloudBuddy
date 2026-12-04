@@ -761,6 +761,7 @@ internal fun AppearanceSettingsPage(ui: AppUiState, repo: BuddyRepository, onBac
     val context = LocalContext.current
     var themeMode by remember { mutableStateOf(repo.settings.themeMode) }
     var dynamic by remember { mutableStateOf(repo.settings.dynamicColor) }
+    var themeSeed by remember { mutableStateOf(repo.settings.themeSeed) }
     var showThoughts by remember { mutableStateOf(repo.settings.showThoughts) }
     var enterSend by remember { mutableStateOf(repo.settings.enterSend) }
     var historyTurns by remember { mutableStateOf(repo.settings.historyTurns) }
@@ -804,15 +805,26 @@ internal fun AppearanceSettingsPage(ui: AppUiState, repo: BuddyRepository, onBac
                         }
                     }
                     Divider()
-                    SettingRow(
-                        title = "动态取色",
-                        subtitle = "跟随系统壁纸生成配色（Android 12+）",
-                        trailing = {
-                            Switch(checked = dynamic, onCheckedChange = {
-                                dynamic = it
-                                repo.settings.dynamicColor = it
+                    ThemePaletteCard(
+                        seedRaw = themeSeed,
+                        dynamic = dynamic,
+                        onPickWallpaper = {
+                            // 壁纸这一项和「选颜色」是互斥的：两者同时开，用户永远分不清
+                            // 现在生效的是哪一个。点壁纸就关掉种子色，点色板就关掉壁纸。
+                            if (!dynamic) {
+                                dynamic = true
+                                repo.settings.dynamicColor = true
                                 (context.applicationContext as? cn.cloudbuddy.app.BuddyApp)?.applyTheme()
-                            })
+                            }
+                        },
+                        onPickSeed = { raw ->
+                            themeSeed = raw
+                            repo.settings.themeSeed = raw
+                            if (dynamic) {
+                                dynamic = false
+                                repo.settings.dynamicColor = false
+                            }
+                            (context.applicationContext as? cn.cloudbuddy.app.BuddyApp)?.applyTheme()
                         }
                     )
                 }

@@ -704,9 +704,25 @@ class AppSettings(context: Context) {
         get() = prefs.getString("theme_mode", THEME_SYSTEM).orEmpty()
         set(value) = prefs.edit().putString("theme_mode", value).apply()
 
+    /**
+     * 是否跟随壁纸取色（Android 12+）。
+     *
+     * 默认关：开着的时候调色盘不生效，而「我明明选了青色怎么还是灰的」是这类设置最容易
+     * 引起的困惑。想要壁纸取色的人会自己去开，默认给一个确定的品牌色。
+     */
     var dynamicColor: Boolean
-        get() = prefs.getBoolean("dynamic_color", true)
+        get() = prefs.getBoolean("dynamic_color", false)
         set(value) = prefs.edit().putBoolean("dynamic_color", value).apply()
+
+    /**
+     * 调色盘的种子色：预设 key（`"teal"`）或自定义色的 `"#RRGGBB"`。
+     *
+     * 只存一个种子而不是整套 30 多个角色：角色由它按 MD3 的规则算出来，
+     * 存一整套反而会在规范调整（比如某个角色的 tone 改了）之后留下一堆旧值。
+     */
+    var themeSeed: String
+        get() = prefs.getString("theme_seed", "").orEmpty()
+        set(value) = prefs.edit().putString("theme_seed", value).apply()
 
     /** 是否默认展开模型思考过程。 */
     var showThoughts: Boolean

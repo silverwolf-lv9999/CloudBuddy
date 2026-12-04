@@ -88,7 +88,11 @@ private fun looksLikeTable(lines: List<String>, index: Int): Boolean =
         lines[index].trim().startsWith("|") &&
         TABLE_SEPARATOR.matches(lines[index + 1])
 
-fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
+fun parseMarkdown(
+    raw: String,
+    baseSize: Float = 15f,
+    linkColor: Color = FallbackLinkColor
+): List<MdBlock> {
     val blocks = mutableListOf<MdBlock>()
     val lines = raw.replace("\r\n", "\n").split('\n')
     val paragraph = StringBuilder()
@@ -99,7 +103,7 @@ fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
         val text = paragraph.toString().trim('\n')
         paragraph.setLength(0)
         if (text.isBlank()) return
-        blocks += MdBlock.Paragraph(inlineMarkdown(text, baseSize))
+        blocks += MdBlock.Paragraph(inlineMarkdown(text, baseSize, linkColor))
     }
 
     while (index < lines.size) {
@@ -142,7 +146,7 @@ fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
                 }
                 val text = buildAnnotatedString {
                     withStyle(SpanStyle(fontSize = size.sp, fontWeight = FontWeight.SemiBold)) {
-                        appendInlineMarkdown(title, baseSize)
+                        appendInlineMarkdown(title, baseSize, linkColor)
                     }
                 }
                 blocks += MdBlock.Paragraph(text)
@@ -154,7 +158,7 @@ fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
                 val quote = trimmed.removePrefix(">").trim()
                 val text = buildAnnotatedString {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                        appendInlineMarkdown(quote, baseSize)
+                        appendInlineMarkdown(quote, baseSize, linkColor)
                     }
                 }
                 blocks += MdBlock.Paragraph(text, indent = 1)
@@ -166,7 +170,7 @@ fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
                 val item = trimmed.substring(2)
                 val text = buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("•  ") }
-                    appendInlineMarkdown(item, baseSize)
+                    appendInlineMarkdown(item, baseSize, linkColor)
                 }
                 blocks += MdBlock.Paragraph(text, indent = 1)
                 index++
@@ -178,7 +182,7 @@ fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
                 val item = trimmed.removePrefix(marker).trimStart()
                 val text = buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("$marker  ") }
-                    appendInlineMarkdown(item, baseSize)
+                    appendInlineMarkdown(item, baseSize, linkColor)
                 }
                 blocks += MdBlock.Paragraph(text, indent = 1)
                 index++
@@ -207,7 +211,7 @@ fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
                 val text = buildAnnotatedString {
                     cells.forEachIndexed { i, cell ->
                         if (i > 0) withStyle(SpanStyle(color = Color(0xFF8C97A8))) { append("   ") }
-                        appendInlineMarkdown(cell, baseSize - 1)
+                        appendInlineMarkdown(cell, baseSize - 1, linkColor)
                     }
                 }
                 blocks += MdBlock.Paragraph(text, indent = 1)
@@ -226,7 +230,11 @@ fun parseMarkdown(raw: String, baseSize: Float = 15f): List<MdBlock> {
 }
 
 /** 行内样式：粗体、斜体、行内代码、删除线、链接。直接写入当前 builder。 */
-fun AnnotatedString.Builder.appendInlineMarkdown(source: String, baseSize: Float) {
+fun AnnotatedString.Builder.appendInlineMarkdown(
+    source: String,
+    baseSize: Float,
+    linkColor: Color = FallbackLinkColor
+) {
     var i = 0
     while (i < source.length) {
         when {
@@ -292,7 +300,7 @@ fun AnnotatedString.Builder.appendInlineMarkdown(source: String, baseSize: Float
                         val label = source.substring(i + 1, close)
                         withStyle(
                             SpanStyle(
-                                color = Color(0xFF2F6BFF),
+                                color = linkColor,
                                 textDecoration = TextDecoration.Underline
                             )
                         ) { append(label) }
@@ -310,8 +318,19 @@ fun AnnotatedString.Builder.appendInlineMarkdown(source: String, baseSize: Float
     }
 }
 
-fun inlineMarkdown(source: String, baseSize: Float): AnnotatedString = buildAnnotatedString {
-    appendInlineMarkdown(source, baseSize)
+/** 没有主题上下文时（纯函数解析、单测）用的链接色，只作兜底，界面上不用它。 */
+internal val FallbackLinkColor = Color(0xFF2F6BFF)
+
+/**
+ * 行内 Markdown。链接色从主题传进来：它是最显眼的一处「主题色残留」——
+ * 换了调色盘而链接还是蓝的，用户会以为主题没生效。
+ */
+fun inlineMarkdown(
+    source: String,
+    baseSize: Float,
+    linkColor: Color = FallbackLinkColor
+): AnnotatedString = buildAnnotatedString {
+    appendInlineMarkdown(source, baseSize, linkColor)
 }
 
 @Composable
@@ -323,7 +342,11 @@ fun MarkdownText(
     /** 折叠态只渲染前 N 块，保持排版样式但把长回答压短。 */
     maxBlocks: Int? = null
 ) {
-    val blocks = remember(markdown, baseSize) { parseMarkdown(markdown, baseSize) }
+    // 链接色要进缓存键：换主题后不重算的话，正文里的链接还停在旧颜色上。
+    val linkColor = MaterialTheme.colorScheme.primary
+    val blocks = remember(markdown, baseSize, linkColor) {
+        parseMarkdown(markdown, baseSize, linkColor)
+    }
     val shown = remember(blocks, maxBlocks) { if (maxBlocks != null) blocks.take(maxBlocks) else blocks }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         shown.forEach { block ->
@@ -340,7 +363,7 @@ fun MarkdownText(
 
                 is MdBlock.Code -> CodeBlock(block.lang, block.code, baseSize)
 
-                is MdBlock.Table -> MarkdownTable(block, baseSize, textColor)
+                is MdBlock.Table -> MarkdownTable(block, baseSize, textColor, linkColor)
 
                 MdBlock.Divider -> HorizontalDivider(
                     modifier = Modifier.padding(vertical = 4.dp),
@@ -353,14 +376,19 @@ fun MarkdownText(
 
 /** 用 rikkahub 的 DataTable 渲染表格，单元格内容仍走行内 Markdown（粗体/代码/链接）。 */
 @Composable
-private fun MarkdownTable(table: MdBlock.Table, baseSize: Float, textColor: Color) {
+private fun MarkdownTable(
+    table: MdBlock.Table,
+    baseSize: Float,
+    textColor: Color,
+    linkColor: Color
+) {
     val columnCount = maxOf(table.header.size, table.rows.maxOfOrNull { it.size } ?: 0)
     if (columnCount == 0) return
     val headers: List<@Composable () -> Unit> = (0 until columnCount).map { c ->
         @Composable {
             val cell = table.header.getOrNull(c).orEmpty()
             Text(
-                text = inlineMarkdown(cell, baseSize - 1),
+                text = inlineMarkdown(cell, baseSize - 1, linkColor),
                 style = TextStyle(
                     fontSize = (baseSize - 1).sp,
                     lineHeight = (baseSize * 1.4f).sp,
@@ -375,7 +403,7 @@ private fun MarkdownTable(table: MdBlock.Table, baseSize: Float, textColor: Colo
             @Composable {
                 val cell = row.getOrNull(c).orEmpty()
                 Text(
-                    text = inlineMarkdown(cell, baseSize - 1),
+                    text = inlineMarkdown(cell, baseSize - 1, linkColor),
                     style = TextStyle(
                         fontSize = (baseSize - 1).sp,
                         lineHeight = (baseSize * 1.4f).sp,

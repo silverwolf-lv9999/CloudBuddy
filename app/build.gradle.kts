@@ -51,8 +51,9 @@ android {
         // 1.7.3：压缩期间在时间轴末尾显示「正在压缩」状态行（压完收回，换成摘要卡）。
         // 1.7.4：修时间轴错位——正文后面那一步的思考被提到了正文上方。
         // 1.7.5：停滞自动停止可关闭，连续全部失败的阈值 2 → 3（探索期两步失败很常见）。
-        versionCode = 61
-        versionName = "1.7.5"
+        // 1.7.6：主题换成 MD3 调色盘——选一个种子色，整套深浅配色由它算出来。
+        versionCode = 62
+        versionName = "1.7.6"
         vectorDrawables { useSupportLibrary = true }
     }
 

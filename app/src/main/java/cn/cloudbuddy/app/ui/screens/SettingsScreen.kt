@@ -69,6 +69,8 @@ import cn.cloudbuddy.app.ui.screens.settings.SettingsEntryRow
 import cn.cloudbuddy.app.ui.screens.settings.title
 import cn.cloudbuddy.app.ui.screens.settings.customApiSummary
 import cn.cloudbuddy.app.ui.screens.settings.promptSummary
+import cn.cloudbuddy.app.ui.theme.ThemePreset
+import cn.cloudbuddy.app.ui.theme.ThemeSeed
 import kotlinx.coroutines.launch
 
 /**
@@ -456,10 +458,24 @@ private fun QuotaRow(ui: AppUiState, repo: BuddyRepository) {
     }
 }
 
-private fun themeSummary(repo: BuddyRepository): String = when (repo.settings.themeMode) {
-    AppSettings.THEME_LIGHT -> "浅色主题"
-    AppSettings.THEME_DARK -> "深色主题"
-    else -> "跟随系统主题"
+/**
+ * 入口上的一行说明。带上当前调色盘，否则用户只看到「浅色主题」，
+ * 记不住自己当初选了哪一颗色——换回默认还得点进去找。
+ */
+private fun themeSummary(repo: BuddyRepository): String {
+    val mode = when (repo.settings.themeMode) {
+        AppSettings.THEME_LIGHT -> "浅色"
+        AppSettings.THEME_DARK -> "深色"
+        else -> "跟随系统"
+    }
+    val palette = if (repo.settings.dynamicColor) {
+        "壁纸取色"
+    } else {
+        val raw = repo.settings.themeSeed
+        ThemePreset.of(raw)?.label
+            ?: if (ThemeSeed.isCustom(raw)) "自定义色" else ThemePreset.default.label
+    }
+    return "$mode · $palette"
 }
 
 private fun foldSummary(mode: FoldMode): String = when (mode) {

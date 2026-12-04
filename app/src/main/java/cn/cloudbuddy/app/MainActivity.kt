@@ -62,6 +62,7 @@ import cn.cloudbuddy.app.ui.screens.SettingsScreen
 import cn.cloudbuddy.app.ui.screens.TerminalScreen
 import cn.cloudbuddy.app.ui.screens.WorkspaceScreen
 import cn.cloudbuddy.app.ui.theme.CloudBuddyTheme
+import cn.cloudbuddy.app.ui.theme.ThemeSeed
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -91,7 +92,11 @@ class MainActivity : ComponentActivity() {
                 AppSettings.THEME_DARK -> true
                 else -> isSystemInDarkTheme()
             }
-            CloudBuddyTheme(darkTheme = dark, dynamicColor = settings.dynamicColor) {
+            CloudBuddyTheme(
+                darkTheme = dark,
+                dynamicColor = settings.dynamicColor,
+                seed = ThemeSeed.resolve(settings.themeSeed)
+            ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     AppRoot(app.repository)
                 }
