@@ -609,4 +609,42 @@ class TimelineProjectionTest {
         val single = items.filterIsInstance<ChatItem.Single>().last()
         assertEquals("a0", single.message.id)
     }
+
+    /**
+     * 云端会话的典型材料：中间几句过渡正文，最后一段才是结论。
+     *
+     * 实时态与结束态必须给同一套分组。旧实现在实时态把 displayIndex 落在中间那段
+     * 正文上，于是「正文之后的思考」被提到它上方、并进了上一组；结束时最后一段正文
+     * 成了 displayIndex，那段思考才回到原位——用户看到的就是「输出时错位、
+     * 任务结束恢复正常」。云端与自定义 API 共用这个投影，所以两边一起中招。
+     */
+    @Test
+    fun `云端会话结束前后分组一致`() {
+        val running = listOf(
+            msg("u0", ChatRole.USER, "装环境", turn = 0),
+            msg("c0", ChatRole.TOOL, "读取文件 · build.gradle", turn = 0, toolState = ToolState.DONE),
+            msg("a0", ChatRole.ASSISTANT, "先看依赖，然后装 SDK", turn = 0),
+            msg("t0", ChatRole.THOUGHT, "接下来量下载延迟", turn = 0),
+            msg("c1", ChatRole.TOOL, "运行命令 · curl", turn = 0, toolState = ToolState.RUNNING),
+        )
+        val done = running + msg("a1", ChatRole.ASSISTANT, "环境装好了", turn = 0)
+
+        fun ids(items: List<ChatItem>) = items.map { item ->
+            when (item) {
+                is ChatItem.Single -> item.message.id
+                is ChatItem.Steps -> item.steps.map { it.id }.joinToString(",")
+            }
+        }
+
+        // 实时：正文之后的思考留在正文下方，与它要触发的工具同组
+        assertEquals(
+            listOf("u0", "c0", "a0", "t0,c1"),
+            ids(projectTimeline(running, FoldMode.BODY))
+        )
+        // 结束：最后一段正文才是结论，中间的分组一个都不能变
+        assertEquals(
+            listOf("u0", "c0", "a0", "t0,c1", "a1"),
+            ids(projectTimeline(done, FoldMode.BODY))
+        )
+    }
 }

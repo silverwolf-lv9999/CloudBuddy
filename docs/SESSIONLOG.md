@@ -351,4 +351,9 @@
 - 测试：`thought arriving after the answer still shows before it` 改成
   `...stays after it`；三条命名带「不会被提到正文上方」的用例改为锁真实顺序。
   测试名里带否定句容易骗过自己，改成正述。35 个投影用例全过。
+- 追记：用户随后报「云端会话也这样，任务结束后恢复正常」。云端与自定义 API 共用
+  `ChatScreen` 里唯一的 `windowTimeline`，所以是同一个 bug；「结束后恢复」是因为旧实现
+  在实时态把 `displayIndex` 落在中间那段正文上（没有最终回答），结束时最后一段正文
+  成了 `displayIndex`，`answerIndex == lastIndex` 原样返回、不再上提。
+  补了一条测试 `云端会话结束前后分组一致`，锁住实时态与结束态的分组完全相同。
 - 只改投影，`stored` 与回放给模型的序列不动。
