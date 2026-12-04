@@ -2,8 +2,10 @@ package cn.cloudbuddy.app.data
 
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -250,6 +252,60 @@ class SessionAgentPersistenceTest {
         assertTrue("压完之后的请求要带上摘要，实际=$second", second.contains("README 已改成中英对照"))
     }
 
+    @Test
+    fun `有工具调用时先收掉正文光标，再去执行工具`() = runBlocking {
+        // 用户看到的是「工具卡片已经转起来了，上面那段过渡正文却还挂着打字光标」。
+        // 原因：定稿只发生在「下一段正文开始」或「整轮结束」，而模型说完一句过渡话
+        // 就去调工具了，工具可能跑几十秒——这段时间里光标一直不收。
+        val queue = ArrayDeque<MockResponse>()
+        var requests = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                // 只有「问模型」的请求才取出队列：工具执行（exec）也打到这台机器上，
+                // 它若把队列里的下一帧拿走，第二轮就会拿到 500。
+                val llm = request.path.orEmpty().let {
+                    it.contains("chat/completions") || it.contains("/responses")
+                }
+                if (!llm) return MockResponse().setResponseCode(500).setBody("{}")
+                requests++
+                return queue.removeFirstOrNull()
+                    ?: MockResponse().setResponseCode(500).setBody("{}")
+            }
+        }
+        queue.addLast(
+            sse(
+                """{"choices":[{"index":0,"delta":{"role":"assistant","content":"启动进程并验证："}}]}""",
+                """{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"run_shell","arguments":"{\"command\":\"ls\"}"}}]}}]}""",
+                """{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}""",
+            )
+        )
+        queue.addLast(answer("进程已启动"))
+
+        // 回调发生在第几次请求之后：必须是在工具执行之前（此刻只发过第一次请求）。
+        val seenAfterRequest = mutableListOf<Int>()
+        val reply = agent(FakeMemory(), onContentEnd = { seenAfterRequest += requests }).send("启动")
+
+        assertEquals("进程已启动", reply.answer)
+        assertEquals("有工具调用就该收一次光标，实际=$seenAfterRequest", 1, seenAfterRequest.size)
+        assertEquals(
+            "要在工具执行之前收掉：再晚一步，用户看到的就是「工具在跑、正文还在写」",
+            1,
+            seenAfterRequest.single(),
+        )
+    }
+
+    @Test
+    fun `整轮结束时不再额外收一次光标`() = runBlocking {
+        // 整轮结束由收尾逻辑统一定稿，那条路径上还要用气泡里的正文做对账
+        // （[reconcileTurnLocal]）。这里再收一次会把最后一段清空，最终回答就丢了。
+        server.enqueue(answer("好的"))
+
+        val ends = mutableListOf<Int>()
+        agent(FakeMemory(), onContentEnd = { ends += 1 }).send("在吗")
+
+        assertTrue("没有工具调用就不该回调，实际=$ends", ends.isEmpty())
+    }
+
     private fun countOf(body: String, word: String): Int =
         Regex(Regex.escape(word)).findAll(body).count()
 
@@ -273,6 +329,7 @@ class SessionAgentPersistenceTest {
         onStreamRestart: (ChatRole, Boolean) -> Unit = { _, _ -> },
         meter: OutputMeter = OutputMeter.None,
         onCompacting: (String) -> Unit = {},
+        onContentEnd: () -> Unit = {},
     ): SessionAgent {
         val base = server.url("/").toString().trimEnd('/')
         return SessionAgent(
@@ -291,6 +348,7 @@ class SessionAgentPersistenceTest {
             onDelta = onDelta,
             onStreamRestart = onStreamRestart,
             onCompacting = onCompacting,
+            onContentEnd = onContentEnd,
         )
     }
 

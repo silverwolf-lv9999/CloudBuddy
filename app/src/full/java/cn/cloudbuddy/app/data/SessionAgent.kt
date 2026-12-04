@@ -71,6 +71,13 @@ class SessionAgent(
      * 只按增量拼的话屏幕上会停在开头那几个字符（用户看到的是正文前面的两个星号）。
      */
     private val onLive: (ChatRole, String) -> Unit = { _, _ -> },
+    /**
+     * 这一段正文说完了（不会再增长）：上层把打字光标收掉。
+     *
+     * 模型说完一句过渡话往往就转去调工具，工具可能跑几十秒。不收光标，用户看到的
+     * 是「下一个步骤已经在跑了，上一段却还在写」。只在还要继续这一轮时回调。
+     */
+    private val onContentEnd: () -> Unit = {},
     /** 本机技能库；为空表示这条 agent 不带技能（旧构造点、单测）。 */
     private val skills: LocalSkillStore? = null,
     /** 本机直连的 MCP 服务器；连接在第一次发消息时建立。 */
@@ -267,6 +274,10 @@ class SessionAgent(
                 answer = result.content
                 break
             }
+            // 这一段正文到此为止：后面是工具执行，可能几十秒。不收光标，界面上就是
+            // 「工具已经在跑、上一段却还在写」。下一次请求开头的 onStreamRestart
+            // 修不了这个——它要到工具跑完之后才发生。
+            runCatching { onContentEnd() }
             step++
 
             // 协议要求：带工具调用的 assistant 消息要和工具结果一起回传。
@@ -717,6 +728,7 @@ class SessionAgentHub(
         onDelta: (ChatRole, String) -> Unit,
         onStreamRestart: (ChatRole, Boolean) -> Unit,
         onLive: (ChatRole, String) -> Unit,
+        onContentEnd: () -> Unit,
         onCompacting: (String) -> Unit,
     ): SessionAgent {
         val existing = agents[conversationId]
@@ -733,7 +745,7 @@ class SessionAgentHub(
             // 模型调用次数要跨轮、跨进程累积，只能落盘（见 OutputMeter）。
             outputs = settings.outputMeter,
             onThought, onToolEvent, onExecuted, onDelta,
-            onStreamRestart, onLive,
+            onStreamRestart, onLive, onContentEnd,
             // 技能与 MCP 都在「本机模型」那一栏配置，只喂本机会话。
             // 传 getter 而不是当时的快照：用户在设置里改了配置，下一条消息就该按新的来。
             skills = settings.localSkills,

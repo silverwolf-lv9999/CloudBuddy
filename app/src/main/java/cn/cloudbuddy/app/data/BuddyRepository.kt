@@ -2324,6 +2324,10 @@ class BuddyRepository(val settings: AppSettings) {
                             else -> Unit
                         }
                     },
+                    // 这一段正文说完了，接着要去跑工具：把光标收掉。
+                    // 不收的话，工具卡片已经转起来，上面那段过渡正文却还在「写」——
+                    // 用户以为这句话没说完，其实模型早就切去执行了。
+                    onContentEnd = { flushAnswer(id) },
                     // 开轮前按预算压缩历史：那几十秒里这一轮什么都还没产出，
                     // 界面靠这一行说明「它在忙，不是卡住了」。
                     onCompacting = { note -> applyIfActive(id) { copy(compacting = note) } },

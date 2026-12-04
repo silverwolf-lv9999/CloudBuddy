@@ -52,8 +52,9 @@ android {
         // 1.7.4：修时间轴错位——正文后面那一步的思考被提到了正文上方。
         // 1.7.5：停滞自动停止可关闭，连续全部失败的阈值 2 → 3（探索期两步失败很常见）。
         // 1.7.6：主题换成 MD3 调色盘——选一个种子色，整套深浅配色由它算出来。
-        versionCode = 62
-        versionName = "1.7.6"
+        // 1.7.7：工具开始执行时就把上一段正文定稿，不再挂着打字光标。
+        versionCode = 63
+        versionName = "1.7.7"
         vectorDrawables { useSupportLibrary = true }
     }
 
