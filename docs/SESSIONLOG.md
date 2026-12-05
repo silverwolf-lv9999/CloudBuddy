@@ -455,3 +455,13 @@
 - **19:10** 改：`totalBytes(contentLength, hint)` 三级兜底（响应头 → `SandboxEntry.size` → 0），下载入口传 `totalHint = entry.size`；界面有长度画确定条 + 百分比，没长度画滚动条。
 - **19:16** 新增 1 条 `SandboxFsTest`；全量单测 1545 通过；版本升 1.7.11 / 67。
 - **19:18** `verify.sh` 全量校验启动。
+
+## 2026-12-05 · 补充：下载进度条为何「某版本之后才消失」（1.7.11 追记）
+
+- 用户补充：进度条刚加入时是正常的，是某个版本之后才不见的。
+- 考证：`git log -S onProgress` / `-S LinearProgressIndicator` 只命中引入提交 `a0d336b`（1.7.0）
+  与分包、以及本次修复——读取循环与界面写法在 1.7.10 之前**一行未改**。
+- 结论：逻辑没被改坏，是 1.7.6 换 MD3 调色盘后 `secondaryContainer` 与
+  `surfaceContainerHighest` 同为 tone 90，0% 的轨道彻底融进卡片；1.7.6 之前手写配色
+  明度差更开，同样 0% 还看得见一条浅灰细线。
+- 已把这段考证写进 `docs/fixlog/v1.7-current.md` 的 1.7.11 条目。
