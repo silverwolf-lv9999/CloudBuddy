@@ -174,6 +174,38 @@ class SessionStoreTest {
     }
 
     @Test
+    fun `单轮过程消息超限时仍保住提问与最后一条`() {
+        // 长任务的一轮能有几百条（思考 + 过渡正文 + 工具），单轮就会顶到上限。
+        // 以前这里从头逐条删，会把本轮提问删掉——而「属于第几轮」是数提问条数算的，
+        // 提问一没，本轮后续消息的轮次全部漂移，界面的定稿对账再也捞不到它们。
+        val store = store(maxMessages = 10)
+        store.append("c1", msg("u0", ChatRole.USER, "跑一遍重构", turn = 0))
+        for (i in 1..40) {
+            store.append("c1", msg("t$i", ChatRole.TOOL, "第 $i 步", turn = 0))
+        }
+        store.append("c1", msg("a0", ChatRole.ASSISTANT, "全部改完了", turn = 0))
+
+        val all = store.messages("c1")
+        assertTrue("不能超过上限：${all.size}", all.size <= 10)
+        assertEquals(ChatRole.USER, all.first().role)
+        assertEquals("跑一遍重构", all.first().text)
+        assertEquals("全部改完了", all.last().text)
+    }
+
+    @Test
+    fun `流式首段增量与上一条文本相同也要留住`() {
+        // 上一条回答是「好的」，这一轮正文的第一段增量也是「好的」。
+        // append 的相邻去重本意是防「提问被记两遍」，会把这条整条吞掉：
+        // 界面已经显示它了，磁盘上没有，之后按 id 定稿全部落空。
+        val store = store()
+        store.append("c1", msg("u0", ChatRole.USER, "帮我看看"))
+        store.append("c1", msg("a0", ChatRole.ASSISTANT, "好的"))
+        store.append("c1", msg("a1", ChatRole.ASSISTANT, "好的"), dedupe = false)
+
+        assertEquals(listOf("a0", "a1"), store.messages("c1").map { it.id }.drop(1))
+    }
+
+    @Test
     fun `文件内容坏掉时读成空会话而不是崩溃`() {
         val dir = tmp.newFolder()
         val store = store(dir)

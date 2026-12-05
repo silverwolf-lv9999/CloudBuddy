@@ -436,3 +436,13 @@
 - **15:32** 三变体编译通过；`TimelineProjectionTest` 新增 3 条（失败留痕露出、有正文时不抢最终回答、摘要单独露出），全量单测 1533 通过。
 - **15:33** 版本升 1.7.9 / versionCode 65；写 `docs/releases/v1.7.9.md`、CHANGELOG 索引、本卷三条修复记录。
 - **15:34** `verify.sh` 全量校验启动（三变体 release + lint + APK 体检 + 签名比对）。
+
+## 2026-12-05 · 长任务最终正文重复 / 只剩一个字（1.7.10）
+
+- **15:52** 用户报：本地 API 会话在长任务输出最终正文时又重复输出，退出重进只剩前面一个字（与 1.7.0 修过的那条同症状）。
+- **16:00** 逐层核对：`openAnswer`/`streamingAnswerId`/`reconcileTurnLocal`/`syncUiFromStore` 全都以 `turn` 为键，而 `turnOf` 是「提问条数 - 1」现算。
+- **16:05** 找到楔子：`SessionStore.trim`（maxMessages=400）单轮超限时 `while (size > max) removeAt(0)` 会把**本轮提问**删掉 → 之后轮次整体漂移 → 定稿对账捞不到 → 磁盘停在首段增量、界面重复开气泡。1.7.9 把最大迭代放开的背景下更容易撞上。
+- **16:10** 改法四处：①`customTurnOf` 开轮定号、整轮不重算；②`trim` 整块丢旧轮次、单轮超限只丢本轮最早过程消息、保住提问与末尾；③流式正文每 250ms/512 字补写磁盘（`saveStreamProgress`）+ `update` 补截断；④`endStreamLocal` 以界面文本为准且空正文跳过判重，`syncUiFromStore` 过滤流式残片。
+- **16:18** 顺带修 `SessionStore.append(dedupe=false)`（首段增量撞上一条文本会被整条吞）与 `SessionAgent` 的 `coerceIn(1,200)`（设置已放开 1000，这行没跟）。
+- **16:22** 新增 2 条 `SessionStoreTest`；全量单测 1542 通过；`full` 编译通过。
+- **16:25** 版本升 1.7.10 / versionCode 66；写 `docs/releases/v1.7.10.md`、CHANGELOG 索引、本卷修复记录。

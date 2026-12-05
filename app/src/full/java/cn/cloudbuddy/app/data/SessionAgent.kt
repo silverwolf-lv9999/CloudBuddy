@@ -267,7 +267,9 @@ class SessionAgent(
         messages.add(ChatMsg.User(input, imageUrls))
 
         // 硬顶只防病态情况（模型无休止地要工具），真正的停止判据是「没有新进展」。
-        val hardCeiling = config.maxIterations.coerceIn(1, 200)
+        // 上限跟设置页共用同一个常量：设置里能填到 1000，这里却裁到 200，
+        // 用户调大之后照样在第 200 步被硬停，还会看到「已连续执行 200 步」。
+        val hardCeiling = config.maxIterations.coerceIn(1, AppSettings.MAX_ITERATIONS_CAP)
         val tracker = ProgressTracker()
         var step = 0
         var answer = ""

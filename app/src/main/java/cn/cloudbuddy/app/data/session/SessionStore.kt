@@ -181,12 +181,20 @@ class SessionStore(
      *
      * 连续两条完全相同的同角色消息会被合并：提问有两处入口（仓储拿到沙箱前先记一笔、
      * agent 真正发请求前再记一笔），不去重的话模型会以为用户催了一遍。
+     *
+     * [dedupe] 只给流式消息关掉：一条正文的首段增量恰好等于上一条同角色消息的文本时
+     * （两句都是「好的」），去重会把这条新消息整条吞掉——而界面那边已经把它显示出来了。
+     * 之后所有定稿、对账都按 id 找它，磁盘上却没有，退出重进就少一条。
      */
     @Synchronized
-    fun append(conversationId: String, message: StoredMessage): StoredMessage {
+    fun append(
+        conversationId: String,
+        message: StoredMessage,
+        dedupe: Boolean = true,
+    ): StoredMessage {
         val list = loaded(conversationId)
         val last = list.lastOrNull()
-        if (last != null && last.role == message.role && last.text == message.text) return last
+        if (dedupe && last != null && last.role == message.role && last.text == message.text) return last
         val stored = message.copy(
             text = message.text.take(maxText),
             at = if (message.at > 0) message.at else System.currentTimeMillis(),
@@ -236,7 +244,11 @@ class SessionStore(
         val index = list.indexOfFirst { it.id == messageId }
         if (index < 0) return null
         val old = list[index]
-        val updated = block(old)
+        // 正文上限在这里也裁一次：流式定稿会把整段回答写进来，长任务动辄上万字，
+        // 不裁的话会话文件会一直膨胀（append 那条路已经裁过，两条路要一致）。
+        val updated = block(old).let {
+            if (it.text.length > maxText) it.copy(text = it.text.take(maxText)) else it
+        }
         if (updated == old) return old
         list[index] = updated
         persist(conversationId)
@@ -392,16 +404,30 @@ class SessionStore(
         if (summaryAt > 0 && list.size > maxMessages) {
             list.subList(0, summaryAt).clear()
         }
-        while (list.size > maxMessages) {
-            val firstUser = list.indexOfFirst { it.role == ChatRole.USER }
-            // 从第二个提问开始保留，等于丢掉完整的第一轮。
-            val cut = (firstUser + 1 until list.size)
-                .firstOrNull { list[it].role == ChatRole.USER }
-                ?: break
-            list.subList(0, cut).clear()
+        // 丢「完整的旧轮次」：一次砍掉最后一轮提问之前的全部。
+        //
+        // 这里必须按轮次整块丢，不能像以前那样一条条 `removeAt(0)`——长任务的一轮能有
+        // 几百条消息（每步一条思考 + 一条过渡正文 + 一两条工具），单轮就会顶到上限，
+        // 逐条从头删就会把**本轮自己的提问**删掉。而「这条消息属于第几轮」是数提问条数
+        // 算出来的（[turnOf]），提问一没，本轮后续消息的轮次全部漂移，界面的定稿对账
+        // 再也捞不到它们：屏幕上正文完整、磁盘上却只有推送那一刻的首字。
+        if (list.size > maxMessages) {
+            val lastUser = list.indexOfLast { it.role == ChatRole.USER }
+            if (lastUser > 0) {
+                list.subList(0, lastUser).clear()
+            }
         }
-        // 只有一轮却仍然超限（单轮工具调用极多）时，只能从头删。
-        while (list.size > maxMessages) list.removeAt(0)
+        // 只剩一轮却仍超限（单轮工具调用极多）：只能在本轮内部丢最早的过程消息，
+        // 提问与末尾必须留着——界面重进时这一轮才有一个属于自己的标题，
+        // 也才认得出「刚才那条回答属于哪一问」。
+        if (list.size > maxMessages) {
+            val lastUser = list.indexOfLast { it.role == ChatRole.USER }
+            if (lastUser >= 0) {
+                val keepTail = (maxMessages / 2).coerceAtLeast(1)
+                val cut = (list.size - keepTail).coerceAtLeast(lastUser + 1)
+                if (cut > lastUser + 1) list.subList(lastUser + 1, cut).clear()
+            }
+        }
         // 头部必须是提问：留下半轮的过程消息，界面上就是一个没有提问的折叠条。
         while (list.size > 1 && list.first().role != ChatRole.USER) list.removeAt(0)
     }

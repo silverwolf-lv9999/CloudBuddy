@@ -336,6 +336,27 @@ class BuddyRepository(val settings: AppSettings) {
     private var pendingCustomJob: Job? = null
 
     /**
+     * 进行中的一轮在图上的编号，会话 id → 轮次。
+     *
+     * 轮次不能每次现算（`提问数 - 1`）：长任务的一轮能到几百条消息，[SessionStore]
+     * 按条数裁剪时会把本轮提问挤掉，之后数出来的提问数就少一个，本轮后续消息全部
+     * 落到上一轮去。界面的定稿对账（[reconcileTurnLocal]）按轮次捞消息，捞不到就
+     * 永不定稿——磁盘上留下的是推送那一刻的首字，用户退出重进只看到「前面一个字」。
+     * 开轮时定一次，整轮都认这个数。
+     */
+    private val customTurnOf = ConcurrentHashMap<String, Int>()
+
+    /**
+     * 流式正文的节流落盘：消息 id → (上次落盘时刻, 当时长度)。
+     *
+     * 正常情况下 [endStreamLocal] 会把整段正文一次写进磁盘，但那条路只要漏一次
+     * （被中断、轮次漂移、判重误删），磁盘上就只剩首段增量。每隔一小段补写一次，
+     * 漏了也不会把整篇回答变成一个字。
+     */
+    private val streamSavedAt = ConcurrentHashMap<String, Long>()
+    private val streamSavedLen = ConcurrentHashMap<String, Int>()
+
+    /**
      * 工具占位消息的 id，键是「会话｜配对号」。
      *
      * 早先键只有会话，等于假设「一个会话同时只有一条工具在跑」。并发工具、
@@ -2286,6 +2307,9 @@ class BuddyRepository(val settings: AppSettings) {
                 // 这句提问属于哪一轮：本轮的正文 / 思考 / 工具都挂同一个编号，
                 // 收尾对账（[reconcileTurnLocal]）按它把这一轮的消息捞出来。
                 turn = turnOf(id, ChatRole.ASSISTANT)
+                // 定下就不再变（见 [customTurnOf]）：后面每 push 一条都读这个数，
+                // 不再数提问条数——长任务里提问会被裁剪挤掉，数出来的值会漂。
+                if (turn >= 0) customTurnOf[id] = turn
 
                 /**
                  * 打开（或复用）本轮那条正文气泡，返回它的 id。
@@ -2511,6 +2535,8 @@ class BuddyRepository(val settings: AppSettings) {
                 if (stillCurrent(convId)) {
                     applyIfActive(convId) { copy(sending = false, compacting = "") }
                 }
+                // 本轮编号的固定用到这里为止：下一轮开轮会重新定。
+                convId?.let { customTurnOf.remove(it) }
                 // 自定义模式不产生云端记录，但有产物落进沙箱时工作区仍然要刷新。
                 runCatching { refreshWorkspaceQuietly(convId) }
             }
@@ -2818,7 +2844,10 @@ class BuddyRepository(val settings: AppSettings) {
             turn = turnOf(id, role),
         )
         applyIfActive(id) { copy(messages = messages + msg) }
-        runCatching { settings.sessionStore.append(id, StoredMessage.of(msg)) }
+        // 不去重：首段增量恰好等于上一条同角色消息的文本时（两句都以「好的」开头），
+        // 去重会把这条整条吞掉——界面已经显示了它、磁盘上却没有，之后所有按 id
+        // 找它的定稿与对账都会落空，重进会话就少一条。
+        runCatching { settings.sessionStore.append(id, StoredMessage.of(msg), dedupe = false) }
         return msgId
     }
 
@@ -2846,6 +2875,25 @@ class BuddyRepository(val settings: AppSettings) {
                 if (m.id == msgId) m.copy(text = text) else m
             })
         }
+        saveStreamProgress(id, msgId, text)
+    }
+
+    /**
+     * 把流式正文隔一段补写进磁盘。
+     *
+     * 为什么不靠定稿那一次就够：定稿链上有好几处判断（轮次对账、前缀判重、丢弃残片），
+     * 任意一处判错，磁盘上留下的就是 `pushStreamLocal` 那一刻的首段增量。用户退出重进
+     * 看到「整篇回答只剩开头一个字」，而屏幕上明明是完整的——根子就在这。
+     * 每 [STREAM_SAVE_GAP] 毫秒或每 [STREAM_SAVE_CHARS] 字补一次，最坏也就丢几百字。
+     */
+    private fun saveStreamProgress(id: String, msgId: String, text: String) {
+        val now = System.currentTimeMillis()
+        val lastAt = streamSavedAt[msgId] ?: 0L
+        val lastLen = streamSavedLen[msgId] ?: 0
+        if (now - lastAt < STREAM_SAVE_GAP && text.length - lastLen < STREAM_SAVE_CHARS) return
+        streamSavedAt[msgId] = now
+        streamSavedLen[msgId] = text.length
+        runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = text) } }
     }
 
     /** 流式定稿：正文定格、去掉打字光标、整条落盘。 */
@@ -2855,10 +2903,16 @@ class BuddyRepository(val settings: AppSettings) {
         // 「整段重复」，重进会话之后又变成「开头重复两个字」——因为落盘的是两条。
         // 留后一条（完整版），前一条整条删掉。
         var dropId: String? = null
-        val mine = finalText.trim()
+        // 定稿正文以「界面上这一条现在是什么」为准，外面那份缓冲只在更长时才采用。
+        // 两者可能不同步（重试整段覆盖、onLive 灌全文、增量与全文两条通道交替），
+        // 缓冲一旦落后，这里写进磁盘的就是半截——而下面按前缀判重还会把
+        // 内容更全的那条当成残片删掉，屏幕上直接少一段。
+        var body = finalText
         applyIfActive(id) {
             val index = messages.indexOfFirst { it.id == msgId }
             val self = messages.getOrNull(index)
+            val shown = self?.text.orEmpty()
+            if (shown.length > body.length) body = shown
             val prev = if (index > 0) {
                 messages.subList(0, index).lastOrNull {
                     it.role == ChatRole.ASSISTANT && !it.streaming && !it.failed &&
@@ -2866,7 +2920,10 @@ class BuddyRepository(val settings: AppSettings) {
                 }
             } else null
             val theirs = prev?.text?.trim().orEmpty()
-            if (prev != null && theirs.length >= 2) {
+            val mine = body.trim()
+            // 空正文不参与判重：`theirs.startsWith("")` 恒真，会把这条刚开的正文
+            // 当成上一段的残片整个删掉——实际只是这一段的第一个增量还没到。
+            if (prev != null && mine.isNotEmpty() && theirs.length >= 2) {
                 when {
                     // 一字不差：同一段话说了两遍。
                     mine == theirs -> dropId = prev.id
@@ -2878,7 +2935,7 @@ class BuddyRepository(val settings: AppSettings) {
             }
             val kept = if (dropId == null) messages else messages.filterNot { it.id == dropId }
             copy(messages = kept.map { m ->
-                if (m.id == msgId) m.copy(text = finalText, streaming = false) else m
+                if (m.id == msgId) m.copy(text = body, streaming = false) else m
             })
         }
         dropId?.let { dup ->
@@ -2891,8 +2948,11 @@ class BuddyRepository(val settings: AppSettings) {
             }
         }
         if (dropId != msgId) {
-            runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = finalText) } }
+            runCatching { settings.sessionStore.update(id, msgId) { it.copy(text = body) } }
         }
+        // 这条已经定稿，节流簿记没用了。
+        streamSavedAt.remove(msgId)
+        streamSavedLen.remove(msgId)
     }
 
     /**
@@ -2900,8 +2960,12 @@ class BuddyRepository(val settings: AppSettings) {
      *
      * 同一轮的所有消息必须拿到同一个编号，界面靠它把思考 / 工具收进一个折叠组；
      * 编号错位会让上一轮的过程消息挂到下一轮上去（表现为折叠条内容对不上）。
+     *
+     * 非提问消息先看 [customTurnOf]：这一轮开轮时定下的编号才是准的。现算的
+     * 「提问数 - 1」只在没有进行中轮次时（恢复历史、云端会话）才用。
      */
     private fun turnOf(id: String, role: ChatRole): Int {
+        if (role != ChatRole.USER) customTurnOf[id]?.let { return it }
         val messages = settings.sessionStore.messages(id)
         val users = messages.count { it.role == ChatRole.USER }
         return if (role == ChatRole.USER) users else (users - 1).coerceAtLeast(0)
@@ -3951,12 +4015,23 @@ class BuddyRepository(val settings: AppSettings) {
             // 按正文再去一次，否则报错说明会并排出现两条一模一样的。
             val knownText = messages
                 .filter { it.role == ChatRole.ASSISTANT }
-                .mapTo(HashSet()) { it.text }
-            val extra = stored.asSequence()
+                .mapTo(HashSet()) { it.text.trim() }
+            val missing = stored.asSequence()
                 .filter { it.turn == turn && it.id !in knownIds }
-                .filterNot { it.role == ChatRole.ASSISTANT && it.text in knownText }
-                .map { it.toChatMessage() }
+                .filterNot { it.role == ChatRole.ASSISTANT && it.text.trim() in knownText }
                 .toList()
+            // 残片：这一条只是本轮另一条正文的开头。它是流式推送那一刻写下的首段增量，
+            // 界面早就把它并进后面那条了，磁盘上却留了一份。补回屏幕上就是用户报的
+            // 「最终正文重复输出」——而它本身一个字的信息量都没有。
+            val bodies = (messages + missing.map { it.toChatMessage() })
+                .filter { it.role == ChatRole.ASSISTANT && !it.failed }
+                .map { it.text.trim() }
+                .filter { it.isNotEmpty() }
+            val extra = missing.filterNot { m ->
+                if (m.role != ChatRole.ASSISTANT || m.failed) return@filterNot false
+                val t = m.text.trim()
+                t.isNotEmpty() && bodies.any { it.length > t.length && it.startsWith(t) }
+            }.map { it.toChatMessage() }
             if (extra.isEmpty()) this else copy(messages = messages + extra)
         }
     }
@@ -4057,6 +4132,15 @@ class BuddyRepository(val settings: AppSettings) {
     private companion object {
         const val PROMPT_TIMEOUT = 10 * 60_000L
         const val MAX_INLINE = 8 * 1024 * 1024
+
+        /**
+         * 流式正文补写的间隔与步长。
+         *
+         * 正常定稿一次写够，这两个数只决定「万一没定稿，磁盘上最多落后多少」。
+         * 250ms / 512 字对一篇上万字的回答大约是二十来次整份重写，代价可忽略。
+         */
+        const val STREAM_SAVE_GAP = 250L
+        const val STREAM_SAVE_CHARS = 512
 
         /** 手动命令的超时（秒）。装依赖、跑测试这类动作比工具调用更慢。 */
         const val SHELL_TIMEOUT = 300
