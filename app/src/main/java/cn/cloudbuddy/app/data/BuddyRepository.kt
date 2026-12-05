@@ -3687,11 +3687,12 @@ class BuddyRepository(val settings: AppSettings) {
         conversationId: String,
         path: String,
         onProgress: ((Float) -> Unit)? = null,
-        isCancelled: (() -> Boolean)? = null
+        isCancelled: (() -> Boolean)? = null,
+        totalHint: Long = 0L
     ): Result<ByteArray> = runCatching {
         withContext(Dispatchers.IO) {
             withSandbox(conversationId) { session, endpoint ->
-                sandbox.read(endpoint, session.token, path, onProgress, isCancelled)
+                sandbox.read(endpoint, session.token, path, onProgress, isCancelled, totalHint)
             }
         }
     }

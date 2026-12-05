@@ -108,6 +108,16 @@ class SandboxFsTest {
     }
 
     @Test
+    fun `下载总量在响应头缺失时退回列表里的大小`() {
+        // 网关用 chunked 传输时 contentLength() 返回 -1：只认响应头的话进度一次
+        // 都报不出来，界面上就是一条永远 0% 的进度条（用户报的「没有进度条」）。
+        assertEquals(1024L, SandboxFs.totalBytes(-1L, 1024L))
+        assertEquals(2048L, SandboxFs.totalBytes(2048L, 1024L))
+        // 两边都没有：返回 0，调用方据此报「不确定进度」画滚动条。
+        assertEquals(0L, SandboxFs.totalBytes(-1L, 0L))
+    }
+
+    @Test
     fun `username depends on path root`() {
         assertEquals("user", SandboxFs.userFor("/workspace/report.md"))
         assertEquals("root", SandboxFs.userFor("/root/notes.txt"))

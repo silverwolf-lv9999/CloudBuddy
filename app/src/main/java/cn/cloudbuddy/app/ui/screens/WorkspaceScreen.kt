@@ -127,7 +127,10 @@ fun WorkspaceScreen(
                 target,
                 entry.path,
                 onProgress = { progress = it },
-                isCancelled = { cancelFlag.get() }
+                isCancelled = { cancelFlag.get() },
+                // 服务端常常不给 Content-Length（chunked），拿列表里的大小兜底；
+                // 两者都没有时 onProgress 会报 -1，界面换成滚动条。
+                totalHint = entry.size
             )
                 .onSuccess { bytes ->
                     // 存到系统公共 Download 文件夹，文件管理器里直接能找到。
@@ -280,10 +283,31 @@ fun WorkspaceScreen(
                             }
                         }
                         if (saving != null) {
-                            LinearProgressIndicator(
-                                progress = { if (progress >= 0f) progress else 0f },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp)
-                            )
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                            ) {
+                                if (progress >= 0f) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            "${(progress * 100).toInt()}%",
+                                            modifier = Modifier.padding(start = 8.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                } else {
+                                    // 不知道总长度（chunked 传输、列表里也没大小）：画滚动条。
+                                    // 之前把 -1 当成 0 传给确定进度条，画出来只有一条和背景
+                                    // 同色的轨道——用户看到的就是「框弹出来了，但没有进度条」。
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
                         }
                     }
                 }

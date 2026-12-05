@@ -76,19 +76,23 @@ class SandboxFs(private val http: CloudHttp, private val settings: AppSettings) 
         }
     }
 
-    /** 读取沙箱文件（原始字节）。 */
     /**
      * 读取沙箱文件。
      *
      * [onProgress] 为下载到本机的场景报告 0..1 的真实字节进度；普通预览传 null，
      * 走原来的整块读取（少一次 ByteArrayOutputStream 拷贝）。
+     *
+     * [totalHint] 是「工作区列表里看到的文件大小」。不少网关用 chunked 传输、
+     * 不给 `Content-Length`（`body.contentLength()` 返回 -1），只靠响应头的话
+     * 进度一次都报不出来，界面上就是一条永远 0% 的进度条。
      */
     suspend fun read(
         endpoint: String,
         token: String,
         path: String,
         onProgress: ((Float) -> Unit)? = null,
-        isCancelled: (() -> Boolean)? = null
+        isCancelled: (() -> Boolean)? = null,
+        totalHint: Long = 0L
     ): ByteArray {
         return withContext(Dispatchers.IO) {
             val base = endpoint.trimEnd('/')
@@ -114,8 +118,10 @@ class SandboxFs(private val http: CloudHttp, private val settings: AppSettings) 
                         if (onProgress == null) {
                             body.bytes()
                         } else {
-                            // 流式读，按 Content-Length 报进度；服务端没给长度就报 -1（不确定进度）。
-                            val total = body.contentLength()
+                            // 流式读，按 Content-Length 报进度；服务端没给长度就退回
+                            // 工作区列表里的大小（[totalHint]），两者都没有才报 -1
+                            // （不确定进度，界面换成滚动条）。
+                            val total = totalBytes(body.contentLength(), totalHint)
                             val source = body.source()
                             val buffer = Buffer()
                             val out = ByteArrayOutputStream()
@@ -309,6 +315,16 @@ class SandboxFs(private val http: CloudHttp, private val settings: AppSettings) 
 
     companion object {
         private const val STRATEGIES = 5
+
+        /**
+         * 下载总量：优先用响应头的 Content-Length，它没有就用工作区列表里的大小。
+         *
+         * 两者都没有时返回 0，调用方据此报「不确定进度」。以前只认响应头，而网关
+         * 用 chunked 传输时 `contentLength()` 是 -1，进度一次都报不出来——界面上
+         * 就是一条永远 0% 的进度条，用户以为进度条坏了。
+         */
+        internal fun totalBytes(contentLength: Long, hint: Long): Long =
+            contentLength.takeIf { it > 0 } ?: hint.coerceAtLeast(0)
 
         @Volatile
         private var cachedStyle = -1

@@ -58,8 +58,10 @@ android {
         //        压缩摘要与失败留痕当场进列表。
         // 1.7.10：长任务最终正文重复输出、退出重进只剩一个字——轮次编号不再数提问条数，
         //         流式正文隔一段补写磁盘，裁剪不再删掉本轮提问。
-        versionCode = 66
-        versionName = "1.7.10"
+        // 1.7.11：下载进度条不再「弹了框却没有条」——没给 Content-Length 时用列表大小兜底，
+        //         两者都没有就画滚动条，有长度时右侧标百分比。
+        versionCode = 67
+        versionName = "1.7.11"
         vectorDrawables { useSupportLibrary = true }
     }
 

@@ -446,3 +446,12 @@
 - **16:18** 顺带修 `SessionStore.append(dedupe=false)`（首段增量撞上一条文本会被整条吞）与 `SessionAgent` 的 `coerceIn(1,200)`（设置已放开 1000，这行没跟）。
 - **16:22** 新增 2 条 `SessionStoreTest`；全量单测 1542 通过；`full` 编译通过。
 - **16:25** 版本升 1.7.10 / versionCode 66；写 `docs/releases/v1.7.10.md`、CHANGELOG 索引、本卷修复记录。
+
+## 2026-12-05 · 下载没有进度条（1.7.11）
+
+- **19:00** 用户报：下载文件时提示框弹出，但没有进度条，文件能正常下载。
+- **19:04** 定位：`WorkspaceScreen` 把 `progress = -1`（不确定）当成 0 传给确定型 `LinearProgressIndicator`，0% 只有同色轨道，视觉上等于没有。
+- **19:06** 追到数据层：`SandboxFs.read` 只按 `Content-Length` 算总量，网关 chunked 传输时是 -1，进度一次都不回调。
+- **19:10** 改：`totalBytes(contentLength, hint)` 三级兜底（响应头 → `SandboxEntry.size` → 0），下载入口传 `totalHint = entry.size`；界面有长度画确定条 + 百分比，没长度画滚动条。
+- **19:16** 新增 1 条 `SandboxFsTest`；全量单测 1545 通过；版本升 1.7.11 / 67。
+- **19:18** `verify.sh` 全量校验启动。
