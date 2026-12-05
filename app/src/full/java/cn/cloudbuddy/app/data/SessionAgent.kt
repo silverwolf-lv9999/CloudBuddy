@@ -118,6 +118,8 @@ class SessionAgent(
      * 不告诉用户就只能看着一个不动的光标等几十秒。
      */
     private val onCompacting: (String) -> Unit = {},
+    /** 摘要写进消息流之后回调：界面靠它把摘要卡立刻摆出来。 */
+    private val onSummary: (String) -> Unit = {},
 ) : AgentSession {
 
     /** 本轮执行过的工具摘要，供 [onToolEvent] 之外的持久化使用。 */
@@ -615,6 +617,9 @@ class SessionAgent(
         // 压缩失败（限流、网络、模型不听话）就照常继续：这是优化，不是必经步骤。
         if (summary.isNullOrBlank()) return history
         mem.appendSummary(conversationId, summary)
+        // 摘要进历史了，也告诉界面一声：这一条只有回放时才读得到的话，
+        // 用户当场看到的就是「压缩中」消失、列表里什么也没多。
+        runCatching { onSummary(summary) }
         // 压完才清零：上面那一整段已经被这份摘要替代，从现在起算的是新的一段上下文。
         // 失败时**不**清零——下一轮还会再试，总比一直挂着超高计数继续请求要好。
         if (whole) outputs.reset(conversationId)
@@ -752,6 +757,7 @@ class SessionAgentHub(
         onLive: (ChatRole, String) -> Unit,
         onContentEnd: () -> Unit,
         onCompacting: (String) -> Unit,
+        onSummary: (String) -> Unit,
     ): SessionAgent {
         val existing = agents[conversationId]
         // 换会话（endpoint 变了）或改了模型配置，都必须重建：
@@ -777,6 +783,7 @@ class SessionAgentHub(
             // 本进程内第一次会多一次 400，之后（含重启）都不会再试错。
             onProtocolLearned = { learned -> settings.rememberProtocol(config.baseUrl, learned.key) },
             onCompacting = onCompacting,
+            onSummary = onSummary,
         )
         agents[conversationId] = created
         return created

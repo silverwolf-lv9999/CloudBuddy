@@ -286,10 +286,16 @@ class AppSettings(context: Context) {
         get() = prefs.getFloat("custom_temperature", 0.3f)
         set(value) = prefs.edit().putFloat("custom_temperature", value.coerceIn(0f, 2f)).apply()
 
-    /** 单轮最多迭代次数（推理 + 工具调用算一轮）。 */
+    /**
+     * 单轮最多迭代次数（推理 + 工具调用算一轮）。
+     *
+     * 上限 1000：早先卡在 200，跑大重构（几十个文件逐个读改）的用户会在中途被硬停，
+     * 而且停下来说的是「达到最大迭代」——看着像软件不行了。真正兜底的是停滞判定，
+     * 这个数只防病态循环，给足余量比给一个"看起来安全"的小数字有用。
+     */
     var customMaxIterations: Int
         get() = prefs.getInt("custom_max_iter", 60)
-        set(value) = prefs.edit().putInt("custom_max_iter", value.coerceIn(1, 200)).apply()
+        set(value) = prefs.edit().putInt("custom_max_iter", value.coerceIn(1, MAX_ITERATIONS_CAP)).apply()
 
     /**
      * 「连续几步没进展 / 全部失败」时自动停下。
@@ -508,10 +514,10 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("terminal_font_sp", 14)
         set(value) = prefs.edit().putInt("terminal_font_sp", value.coerceIn(10, 20)).apply()
 
-    /** 回放给模型的历史轮数上限。 */
+    /** 回放给模型的历史轮数上限。上限 200：再往上单次请求的 token 成本会失控。 */
     var customContextTurns: Int
         get() = prefs.getInt("custom_context_turns", 10)
-        set(value) = prefs.edit().putInt("custom_context_turns", value.coerceIn(1, 50)).apply()
+        set(value) = prefs.edit().putInt("custom_context_turns", value.coerceIn(1, CONTEXT_TURNS_CAP)).apply()
 
     /**
      * 自动压缩上下文的总开关。
@@ -893,6 +899,12 @@ class AppSettings(context: Context) {
     companion object {
         const val DEFAULT_BASE_URL = "https://www.workbuddy.cn"
         const val ENTERPRISE_PERSONAL = "personal"
+
+        /** 「最大迭代」的输入上限。只防手滑，正常任务远到不了。 */
+        const val MAX_ITERATIONS_CAP = 1000
+
+        /** 「历史轮数」的输入上限：再往上单次请求的 token 成本会失控。 */
+        const val CONTEXT_TURNS_CAP = 200
 
         /** 账号未选择模型时官方端的默认模型。 */
         const val DEFAULT_MODEL = "hy4-preview"

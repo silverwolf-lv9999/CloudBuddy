@@ -107,7 +107,16 @@ private fun projectWholeTurn(
     val displayIndex = if (footerIndex >= 0) {
         footerIndex
     } else {
-        turnMessages.indexOfLast { it.isAnswerText() }
+        // 没有正常正文时退一步，让**失败留痕**露出来：一轮直接报错（模型连不上、
+        // 额度用尽、用户中途停掉）时，这句说明是用户唯一能看到的结论，折进
+        // 「N 个步骤」里等于什么都没说——重进会话时它反而独立成一条，于是就成了
+        // 「当场看不见、退出再进来才出现」。
+        val answer = turnMessages.indexOfLast { it.isAnswerText() }
+        if (answer >= 0) {
+            answer
+        } else {
+            turnMessages.indexOfLast { it.role == ChatRole.ASSISTANT && it.text.isNotBlank() }
+        }
     }
     val answerId = displayIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
     val footerId = footerIndex.takeIf { it >= 0 }?.let { turnMessages[it].id }
@@ -115,11 +124,17 @@ private fun projectWholeTurn(
     turnMessages.forEach { message ->
         when {
             message.role == ChatRole.USER -> items += ChatItem.Single(message)
+            // 压缩摘要永远单独露出：它是一整段历史的概括，不是「这一步做了什么」，
+            // 折进步骤组等于把上下文的状态藏起来——重进会话时它又独立成一条，
+            // 于是就成了「当场看不见、退出再进来才出现」。
+            message.summary -> items += ChatItem.Single(message)
             message.id == answerId ->
                 items += ChatItem.Single(message, finalAnswer = message.id == footerId)
             stepsEmitted -> Unit
             else -> {
-                val steps = turnMessages.filter { it.id != answerId && it.role != ChatRole.USER }
+                val steps = turnMessages.filter {
+                    it.id != answerId && it.role != ChatRole.USER && !it.summary
+                }
                 items += ChatItem.Steps(message.turn, steps)
                 stepsEmitted = true
             }

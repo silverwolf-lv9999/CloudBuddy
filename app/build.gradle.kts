@@ -54,8 +54,10 @@ android {
         // 1.7.6：主题换成 MD3 调色盘——选一个种子色，整套深浅配色由它算出来。
         // 1.7.7：工具开始执行时就把上一段正文定稿，不再挂着打字光标。
         // 1.7.8：内部结构整理——data 包按领域分成 8 个子包，文档分卷。无行为变化。
-        versionCode = 64
-        versionName = "1.7.8"
+        // 1.7.9：停止后立刻再发一条时状态不再卡在「已停止」；迭代/轮数上限放宽；
+        //        压缩摘要与失败留痕当场进列表。
+        versionCode = 65
+        versionName = "1.7.9"
         vectorDrawables { useSupportLibrary = true }
     }
 

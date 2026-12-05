@@ -57,6 +57,7 @@ private object CoreAgentRuntime : AgentRuntime {
         onLive: (ChatRole, String) -> Unit,
         onContentEnd: () -> Unit,
         onCompacting: (String) -> Unit,
+        onSummary: (String) -> Unit,
     ): AgentSession = unavailable
 
     override fun drop(conversationId: String) = Unit

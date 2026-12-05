@@ -424,3 +424,15 @@
   做的是给每条诊断补「状态（1.7.8）」，文末加进度表，并说明分包为什么没照抄
   `core` / `feature` 命名（这个项目只有一个 `:app`、屏幕之间不共享状态，硬套反而更糊）。
 
+
+## 2026-12-05 · 停止后状态卡死 / 上限太低 / 消息迟到（1.7.9）
+
+- **15:05** 用户报三件事（两张截图）：①自定义 API 会话手动停止后再发消息，内容在输出但顶部仍是「已停止」、发送按钮灰色；②设置里「最大迭代 / 历史轮数」的上限太低；③报错信息与压缩结果要退出会话再回来才出现在消息列表里。
+- **15:10** 定位状态卡死：`stop()` 只 `cancel()`，旧 job 的 `catch (CancellationException)` 与 `finally` 仍会写 `STOPPED` / `sending=false`；`finally` 里还无差别 `customJobs.remove(id)`，晚到时会删掉新一轮的登记。两个 job 抢写同一份 UI 状态。
+- **15:12** 首次修复尝试：只在 `customJobs[cid] === selfJob` 时写状态。发现仍有空窗——新一轮从 `sending=true` 到登记 job 之间要拿沙箱、建会话（几百毫秒），此刻表里是空的，旧 job 依然能覆盖 → 改用轮次序号。
+- **15:15** 加 `customTurnSerial`（AtomicLong）+ `customTurnLatest`，`stillCurrent()` 先比号再比 job 身份；三处状态写入与 `sending` 清理全部过判断；`finally` 的 remove 也只在登记是自己时才删。改 `customJobs[id] = selfJob`（`coroutineContext.job`，非空类型）。
+- **15:20** 定位上限：`AppSettings` 的 setter `coerceIn(1, 200)` / `coerceIn(1, 50)`，设置页输入框 `take(3)` / `take(2)`，两处叠加导致「框里 1200、实际存 200」。抽 `MAX_ITERATIONS_CAP=1000` / `CONTEXT_TURNS_CAP=200` 共用，输入超限即停在限值，说明文字由常量拼。
+- **15:26** 定位消息迟到：压缩摘要（`appendSummary`）、「已中断」（`CancellationException` 分支 remember）、失败说明（重试耗尽后 remember）都只写消息流、不经界面；投影层还把「整轮无正文的失败留痕」折进步骤组。三处都补：新增 `onSummary` 回调 → `pushSummaryCard`；收尾 `syncUiFromStore` 与磁盘对账（按 id + 正文去重）；投影让失败留痕（无正文时）与摘要单独露出。
+- **15:32** 三变体编译通过；`TimelineProjectionTest` 新增 3 条（失败留痕露出、有正文时不抢最终回答、摘要单独露出），全量单测 1533 通过。
+- **15:33** 版本升 1.7.9 / versionCode 65；写 `docs/releases/v1.7.9.md`、CHANGELOG 索引、本卷三条修复记录。
+- **15:34** `verify.sh` 全量校验启动（三变体 release + lint + APK 体检 + 签名比对）。

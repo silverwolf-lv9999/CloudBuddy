@@ -647,4 +647,79 @@ class TimelineProjectionTest {
             ids(projectTimeline(done, FoldMode.BODY))
         )
     }
+
+    /**
+     * 一轮以失败收尾时，那句错误说明必须露出来。
+     *
+     * 它不满足 `isAnswerText`（failed），早先只能靠「最后一段正文」兜底；
+     * 而「模型连不上」这种轮次里根本没有正文，整轮就被折进「N 个步骤」——
+     * 用户当场什么都看不到，退出再进来它又独立成一条，看着像消息迟到。
+     */
+    @Test
+    fun `整轮以失败收尾时错误说明不折进步骤里`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "跑一下", turn = 0),
+            msg("c0", ChatRole.TOOL, "执行命令", turn = 0, toolState = ToolState.FAILED),
+            ChatMessage(
+                id = "e0",
+                role = ChatRole.ASSISTANT,
+                text = "调用自定义模型失败：401",
+                turn = 0,
+                failed = true
+            )
+        )
+
+        val items = projectTimeline(messages, FoldMode.WHOLE)
+        val singles = items.filterIsInstance<ChatItem.Single>()
+
+        assertEquals(listOf("u0", "e0"), singles.map { it.message.id })
+        // 出现归出现，但它不是模型说的话，不挂「复制全部」。
+        assertTrue(singles.none { it.finalAnswer })
+    }
+
+    /** 有正常正文时仍以正文为准：失败留痕留在步骤组里，不抢最终回答的位置。 */
+    @Test
+    fun `有正文时失败留痕不抢最终回答`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "跑一下", turn = 0),
+            msg("a0", ChatRole.ASSISTANT, "我先看一眼目录", turn = 0),
+            ChatMessage(id = "e0", role = ChatRole.ASSISTANT, text = "调用失败", turn = 0, failed = true)
+        )
+
+        val items = projectTimeline(messages, FoldMode.WHOLE)
+        val singles = items.filterIsInstance<ChatItem.Single>()
+
+        assertEquals(listOf("u0", "a0"), singles.map { it.message.id })
+    }
+
+    /**
+     * 压缩摘要不是「步骤」，整轮折叠时也得摆在外面。
+     *
+     * 它是一整段历史的概括：折进「N 个步骤」里，用户看到的就是「压缩中消失了、
+     * 列表里什么也没多」，而退出重进又冒出来一条。
+     */
+    @Test
+    fun `压缩摘要整轮折叠时也单独露出`() {
+        val messages = listOf(
+            msg("u0", ChatRole.USER, "继续", turn = 0),
+            ChatMessage(
+                id = "s0",
+                role = ChatRole.ASSISTANT,
+                text = "前几十轮的摘要",
+                turn = 0,
+                summary = true
+            ),
+            msg("t0", ChatRole.THOUGHT, "先看目录", turn = 0),
+            msg("c0", ChatRole.TOOL, "Read", turn = 0, toolState = ToolState.DONE),
+            msg("a0", ChatRole.ASSISTANT, "最终回答", turn = 0)
+        )
+
+        val items = projectTimeline(messages, FoldMode.WHOLE)
+        val singles = items.filterIsInstance<ChatItem.Single>()
+        val steps = items.filterIsInstance<ChatItem.Steps>().single()
+
+        assertEquals(listOf("u0", "s0", "a0"), singles.map { it.message.id })
+        // 摘要在组里不能再出现一次
+        assertEquals(listOf("t0", "c0"), steps.steps.map { it.id })
+    }
 }

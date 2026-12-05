@@ -431,6 +431,13 @@ interface AgentRuntime {
          * 而实际上它正在花钱、花时间把历史换成摘要。
          */
         onCompacting: (String) -> Unit = {},
+        /**
+         * 上下文压成摘要了：这段摘要已经写进消息流，但界面不知道。
+         *
+         * 没有这个回调，摘要卡要等这一轮结束（或退出会话再进来）才出现——
+         * 用户明明看见「正在压缩」的提示消失了，列表里却什么都没多出来。
+         */
+        onSummary: (String) -> Unit = {},
     ): AgentSession
 
     fun drop(conversationId: String)

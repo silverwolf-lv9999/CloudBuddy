@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -318,6 +319,17 @@ class BuddyRepository(val settings: AppSettings) {
      * 协程还在跑、模型还在推理、工具还在沙箱里执行，用户点了停止却照样烧钱。
      */
     private val customJobs = ConcurrentHashMap<String, Job>()
+
+    /**
+     * 自定义会话的轮次序号：每发一轮 +1，记下这条会话最新的是第几轮。
+     *
+     * [customJobs] 只能回答「现在登记的是哪个 job」，回答不了「这一轮是不是已经被
+     * 下一轮接管」。用户点停止后立刻再发一条，新一轮从 `sending = true` 到登记 job
+     * 之间有一个几毫秒到几百毫秒的空窗（拿沙箱、建会话都在里面），旧 job 恰好在这个
+     * 空窗里收尾，就会把界面的 RUNNING 与 sending 一起盖回「已停止」。
+     */
+    private val customTurnSerial = java.util.concurrent.atomic.AtomicLong(0)
+    private val customTurnLatest = ConcurrentHashMap<String, Long>()
 
     /** 会话还没建出来时的临时 job 句柄，建完迁进 [customJobs]。 */
     @Volatile
@@ -2202,6 +2214,13 @@ class BuddyRepository(val settings: AppSettings) {
 
         val job = scope.launch {
             var convId: String? = targetId
+            // 这一轮的 job 身份。收尾写状态前要拿它跟 [customJobs] 比一句：
+            // 用户点停止后立刻再发一条时，旧 job 的取消收尾（catch + finally）可能
+            // 晚于新 job 的「置 RUNNING」，不比对就会把新一轮踩回「已停止」。
+            val selfJob = coroutineContext.job
+            // 本轮的序号，先占号再登记：登记晚于 index 递增，收尾方才能分辨先后。
+            val mySerial = customTurnSerial.incrementAndGet()
+            targetId?.let { customTurnLatest[it] = mySerial }
             // 流式显示的状态机：思考与回答各至多一条「正在打字」的消息。
             // 缓冲由这里持有而不是靠界面状态：用户切走再切回来，落盘的仍是全文。
             // 放在 try 外面：中断/失败路径也要能收口，半截内容不能悬在「打字中」。
@@ -2227,11 +2246,31 @@ class BuddyRepository(val settings: AppSettings) {
                 answerMsg = null
                 answerBuf.clear()
             }
+            /**
+             * 这一轮是否仍是该会话的当前轮。
+             *
+             * 停止之后再发一条是很常见的动作（"算了，换个问法"）。旧 job 被 cancel 后
+             * 并不是立刻消失，它还要跑完 catch 与 finally；这两段里写的是 STOPPED、
+             * sending=false，落在新一轮的 RUNNING 之后，界面就成了「明明在输出，
+             * 角标写着已停止、发送按钮还是灰的」。
+             *
+             * 判断放行的情况：[customJobs] 里没有登记（用户刚停止、新一轮还没走到
+             * 注册那一步），或者登记的正是自己。
+             */
+            fun stillCurrent(cid: String?): Boolean {
+                if (cid == null) return true
+                // 已经有更新的轮次接管这条会话：无论 job 登记走到哪一步，都别再写状态。
+                val latest = customTurnLatest[cid]
+                if (latest != null && latest > mySerial) return false
+                val registered = customJobs[cid] ?: return true
+                return registered === selfJob
+            }
             try {
                 val id = targetId ?: createCustomConversation(prompt)
                 convId = id
                 // 会话 id 到手后把 job 迁到按会话的表里，[stop] 才能精确取消这一条。
-                coroutineContext[Job]?.let { customJobs[id] = it }
+                customJobs[id] = selfJob
+                customTurnLatest[id] = mySerial
                 pendingCustomJob = null
                 settings.markCustomConversation(id)
                 // 引擎绑定到会话：切走再回来仍然是自定义模式，不会莫名其妙跑回云端。
@@ -2400,6 +2439,8 @@ class BuddyRepository(val settings: AppSettings) {
                     // 开轮前按预算压缩历史：那几十秒里这一轮什么都还没产出，
                     // 界面靠这一行说明「它在忙，不是卡住了」。
                     onCompacting = { note -> applyIfActive(id) { copy(compacting = note) } },
+                    // 压缩完成：摘要已经写进消息流，这条回调负责让它当场出现在列表里。
+                    onSummary = { text -> pushSummaryCard(id, text) },
                 )
                 // 读图开着时 image/* 附件在上面已分流为 [imageAtts]，data URL 直发；
                 // 没开的走沙箱路径（上面 staged），模型按路径用工具读。
@@ -2421,7 +2462,7 @@ class BuddyRepository(val settings: AppSettings) {
                 } else {
                     pushLocal(id, ChatRole.ASSISTANT, reply.answer)
                 }
-                applyIfActive(id) { copy(state = TurnState.IDLE) }
+                if (stillCurrent(id)) applyIfActive(id) { copy(state = TurnState.IDLE) }
             } catch (e: CancellationException) {
                 // 用户点了停止：不是错误，安静收尾。工具占位标成失败，
                 // 否则重进会话会看到一条永远转圈的调用。
@@ -2429,7 +2470,11 @@ class BuddyRepository(val settings: AppSettings) {
                 flushThought(convId)
                 flushAnswer(convId)
                 finishToolPlaceholder(convId, ToolState.FAILED)
-                applyIfActive(convId) { copy(state = TurnState.STOPPED) }
+                // 停止后立刻再发一条时，这里已经是在给新一轮干活了，不能把它的
+                // RUNNING 改回 STOPPED（此时 [stillCurrent] 为假）。
+                if (stillCurrent(convId)) {
+                    applyIfActive(convId) { copy(state = TurnState.STOPPED) }
+                }
                 throw e
             } catch (e: Exception) {
                 flushThought(convId)
@@ -2444,15 +2489,28 @@ class BuddyRepository(val settings: AppSettings) {
                         settings.agentMemory.append(cid, AgentTurn(false, reason, error = true))
                     }
                 }
-                applyIfActive(convId) { copy(error = reason, state = TurnState.FAILED) }
+                if (stillCurrent(convId)) {
+                    applyIfActive(convId) { copy(error = reason, state = TurnState.FAILED) }
+                }
             } finally {
-                convId?.let { customJobs.remove(it) }
-                if (pendingCustomJob === coroutineContext[Job]) pendingCustomJob = null
+                // 只删自己那一条：旧 job 晚到一步时，登记在册的已经是新一轮的 job，
+                // 无脑 remove 会让新一轮从 [customJobs] 里消失——停止按钮点不动、
+                // 列表角标也不再显示「进行中」。
+                convId?.let { cid -> if (customJobs[cid] === selfJob) customJobs.remove(cid) }
+                if (pendingCustomJob === selfJob) pendingCustomJob = null
                 // 收尾对账放在清 sending 之前：这一轮屏幕上是什么，落盘就该是什么。
                 if (turn >= 0) convId?.let { runCatching { reconcileTurnLocal(it, turn) } }
+                // 对账之后再追平一次：agent 直接写盘的中断留痕 / 失败说明 / 压缩摘要
+                // 没有经过界面，只有这一步能把它们补到屏幕上。新一轮已经接管时不补，
+                // 否则旧轮的留痕会插到新一轮的消息后面。
+                if (turn >= 0 && convId != null && stillCurrent(convId)) {
+                    runCatching { syncUiFromStore(convId, turn) }
+                }
                 // 压缩标识一定要在这一轮结束时收掉：它只是「现在在忙」的临时状态，
-                // 不属于这条会话的任何事实。
-                applyIfActive(convId) { copy(sending = false, compacting = "") }
+                // 不属于这条会话的任何事实。同理不能踩新一轮的 sending=true。
+                if (stillCurrent(convId)) {
+                    applyIfActive(convId) { copy(sending = false, compacting = "") }
+                }
                 // 自定义模式不产生云端记录，但有产物落进沙箱时工作区仍然要刷新。
                 runCatching { refreshWorkspaceQuietly(convId) }
             }
@@ -3871,6 +3929,36 @@ class BuddyRepository(val settings: AppSettings) {
         if (unchanged) return
 
         _ui.value = next
+    }
+
+    /**
+     * 让界面追平存储：把这一轮里 **agent 自己写进消息流、却没经过界面推送**的消息补上。
+     *
+     * 哪些会漏：模型调用失败的说明、用户停止时那句「已中断」、压缩完成后的摘要卡。
+     * 这三条都是 agent 层直接 `remember` 进消息流的——它不认识界面，也不该认识；
+     * 仓储层过去只在「返回 AgentReply」那条路上补推，其余两条就只剩磁盘里有。
+     * 表现就是用户报的：当场看不到，退出会话再进来又出现了。
+     *
+     * 只补当前轮：更早的轮次重进时已经由 [restoreCustomConversation] 整份铺开，
+     * 在这里再补一次会把旧消息追加到末尾。
+     */
+    private fun syncUiFromStore(id: String, turn: Int) {
+        val stored = runCatching { settings.sessionStore.messages(id) }.getOrDefault(emptyList())
+        if (stored.isEmpty()) return
+        applyIfActive(id) {
+            val knownIds = messages.mapTo(HashSet()) { it.id }
+            // 同一段话可能一边是界面推的、一边是 agent 写盘的（id 不同）：
+            // 按正文再去一次，否则报错说明会并排出现两条一模一样的。
+            val knownText = messages
+                .filter { it.role == ChatRole.ASSISTANT }
+                .mapTo(HashSet()) { it.text }
+            val extra = stored.asSequence()
+                .filter { it.turn == turn && it.id !in knownIds }
+                .filterNot { it.role == ChatRole.ASSISTANT && it.text in knownText }
+                .map { it.toChatMessage() }
+                .toList()
+            if (extra.isEmpty()) this else copy(messages = messages + extra)
+        }
     }
 
     /** 把本地附件送进沙箱，让云端 agent 直接用路径读写；失败时退回内联内容块。 */

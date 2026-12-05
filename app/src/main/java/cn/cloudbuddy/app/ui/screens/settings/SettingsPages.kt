@@ -588,8 +588,17 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                             OutlinedTextField(
                                 value = customMaxIter,
                                 onValueChange = { v ->
-                                    customMaxIter = v.filter { it.isDigit() }.take(3)
-                                    customMaxIter.toIntOrNull()?.let { repo.settings.customMaxIterations = it }
+                                    // 到顶就停在顶上：让框里的数字等于真正存进去的数字。
+                                    // 以前是「框里显示 1200、设置里存 200」，用户以为改了，其实没改。
+                                    val digits = v.filter { it.isDigit() }.take(4)
+                                    val n = digits.toIntOrNull()
+                                    val shown = if (n != null && n > AppSettings.MAX_ITERATIONS_CAP) {
+                                        AppSettings.MAX_ITERATIONS_CAP.toString()
+                                    } else {
+                                        digits
+                                    }
+                                    customMaxIter = shown
+                                    shown.toIntOrNull()?.let { repo.settings.customMaxIterations = it }
                                 },
                                 label = { Text("最大迭代") },
                                 singleLine = true,
@@ -599,8 +608,15 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                             OutlinedTextField(
                                 value = customCtxTurns,
                                 onValueChange = { v ->
-                                    customCtxTurns = v.filter { it.isDigit() }.take(2)
-                                    customCtxTurns.toIntOrNull()?.let { repo.settings.customContextTurns = it }
+                                    val digits = v.filter { it.isDigit() }.take(3)
+                                    val n = digits.toIntOrNull()
+                                    val shown = if (n != null && n > AppSettings.CONTEXT_TURNS_CAP) {
+                                        AppSettings.CONTEXT_TURNS_CAP.toString()
+                                    } else {
+                                        digits
+                                    }
+                                    customCtxTurns = shown
+                                    shown.toIntOrNull()?.let { repo.settings.customContextTurns = it }
                                 },
                                 label = { Text("历史轮数") },
                                 singleLine = true,
@@ -611,8 +627,9 @@ internal fun CustomApiSettingsPage(ui: AppUiState, repo: BuddyRepository, onBack
                         Text(
                             "最大迭代：单轮里「推理 + 工具调用」的硬上限，只防跑飞。" +
                                 "正常情况下 agent 会在「连续几步没有新进展」时自己停下，不受这个数限制" +
-                                "（那条判据可以在下面关掉）。" +
-                                "历史轮数：每轮回放给模型的历史上限，越大越连贯也越费 token。",
+                                "（那条判据可以在下面关掉）。可填 1 – ${AppSettings.MAX_ITERATIONS_CAP}。" +
+                                "历史轮数：每轮回放给模型的历史上限，越大越连贯也越费 token，" +
+                                "可填 1 – ${AppSettings.CONTEXT_TURNS_CAP}。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
