@@ -126,15 +126,17 @@ class AcpReducer(private val sessionId: String, private val conversationId: Stri
             state = TurnState.FAILED
             error = failure.optString("message").ifBlank { "云端执行失败" }
         } else {
+            // 拿到 prompt 响应**本身就是**这一轮结束了，`stopReason` 只是细分类别。
+            // 以前只在它非空时才改状态：新版网关偶尔回一个空 result（`{}` 或只有
+            // `_meta`），这一轮就永远停在 RUNNING——界面一直转圈、点停止也只能
+            // 改一瞬（下一次快照推送又推回运行中），发送则被「上一轮还没收尾」挡住。
             val stop = result?.optString("stopReason").orEmpty()
-            if (stop.isNotBlank()) {
-                state = when (stop) {
-                    "cancelled", "canceled" -> TurnState.STOPPED
-                    "refusal" -> TurnState.FAILED
-                    else -> TurnState.DONE
-                }
-                if (state == TurnState.FAILED) error = "模型拒绝了这次请求"
+            state = when (stop) {
+                "cancelled", "canceled" -> TurnState.STOPPED
+                "refusal" -> TurnState.FAILED
+                else -> TurnState.DONE
             }
+            if (state == TurnState.FAILED) error = "模型拒绝了这次请求"
         }
         boundary = true
         streamingIndex = -1

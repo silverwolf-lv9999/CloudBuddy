@@ -3392,15 +3392,23 @@ class BuddyRepository(val settings: AppSettings) {
         }
 
         if (id == null) return
+        // 先把本地这一轮收掉：用户按下的就是「现在停下」，不该等一条可能挂十几秒的
+        // 网络往返（临时连接要握手 + load 一次）。以前这几步全在 runCatching 之后，
+        // 连接建得慢时按钮像是没反应，用户只能反复点。
+        val liveConn = connections[id]
+        // 不管连接还活不活都调：活着就打断本地读；已经僵住也要让 reducer 记住
+        // 「这一轮结束了」，否则它下一次推送旧快照会把状态推回「运行中」。
+        runCatching { liveConn?.cancelTurn() }
+        lastTurnEndAt = System.currentTimeMillis()
+        inFlightTurns.remove(id)
+        applyIfActive(id) { copy(state = TurnState.STOPPED, sending = false, compacting = "") }
+        _events.tryEmit("已停止本轮云端任务")
         scope.launch {
-            val live = connections[id]?.takeIf { it.alive }
-            runCatching {
-                if (live != null) {
-                    live.cancelTurn()
-                } else {
-                    // 任务是在别处（网页端 / 另一台设备）发起的：本地没有活连接，
-                    // 临时建一条只为下发 session/cancel，用完立刻关掉，不进缓存
-                    // （没跑过 load 的连接被复用会得到空历史）。
+            // 任务可能是在别处（网页端 / 另一台设备）发起的：本地没有活连接时，
+            // 临时建一条只为下发 session/cancel，用完立刻关掉，不进缓存
+            // （没跑过 load 的连接被复用会得到空历史）。
+            if (liveConn == null || !liveConn.alive) {
+                runCatching {
                     withContext(Dispatchers.IO) {
                         val temp = AcpConnection(http, settings, sessionOf(id))
                         try {
@@ -3413,11 +3421,7 @@ class BuddyRepository(val settings: AppSettings) {
                     }
                 }
             }
-            // 用户主动停止：给一个收敛窗口，别让服务端滞后的 running 立刻把按钮弹回来。
-            lastTurnEndAt = System.currentTimeMillis()
-            inFlightTurns.remove(id)
-            applyIfActive(id) { copy(state = TurnState.STOPPED, sending = false) }
-            // 云端收敛到停止需要一点时间；立刻对一次账，别让角标停在「进行中」。
+            // 云端收敛到停止需要一点时间；对一次账，别让角标停在「进行中」。
             reconcile()
         }
     }
@@ -3955,17 +3959,27 @@ class BuddyRepository(val settings: AppSettings) {
         if (StateReconciler.isActive(current.state) && !StateReconciler.isActive(snapshot.state)) {
             lastTurnEndAt = System.currentTimeMillis()
         }
+        // 用户已经按过停止，而连接的 reducer 还停在「运行中」（它没收到 endTurn、
+        // 或者这一轮的响应还没回来）：不能拿旧快照把界面推回运行中。否则表现就是
+        // 「点了停止，一秒后又变成运行中，按几次都一样，消息也发不出去」。
+        // 与 AcpReducer.updateState 里「RUNNING 不覆盖 STOPPED」是同一条规则，
+        // 只是那条只管 reducer 自己，管不到这里直接落盘的快照。
+        val pushedState = if (snapshot.state == TurnState.RUNNING && current.state == TurnState.STOPPED) {
+            current.state
+        } else {
+            snapshot.state
+        }
 
         // 会话列表只关心状态角标 / 产物 / 待确认，纯文本分片不该重建它，
         // 否则会话页会跟着流式输出一起抖动。
-        val listDirty = current.state != snapshot.state ||
+        val listDirty = current.state != pushedState ||
             current.ask != snapshot.ask ||
             current.artifacts !== snapshot.artifacts
 
         var next = current.copy(
             messages = snapshot.messages,
             artifacts = snapshot.artifacts,
-            state = snapshot.state,
+            state = pushedState,
             error = snapshot.error,
             ask = snapshot.ask,
             loadingConversation = false,
@@ -3976,7 +3990,7 @@ class BuddyRepository(val settings: AppSettings) {
             next = next.copy(
                 conversations = next.conversations.map {
                     if (it.id == id) {
-                        it.copy(state = snapshot.state, artifacts = snapshot.artifacts, ask = snapshot.ask)
+                        it.copy(state = pushedState, artifacts = snapshot.artifacts, ask = snapshot.ask)
                     } else it
                 }
             )
@@ -3986,7 +4000,7 @@ class BuddyRepository(val settings: AppSettings) {
         // 这里合成一次，并在内容确实没变时直接跳过。
         val unchanged = current.messages.size == snapshot.messages.size &&
             current.messages.lastOrNull() == snapshot.messages.lastOrNull() &&
-            current.state == snapshot.state &&
+            current.state == pushedState &&
             current.ask == snapshot.ask &&
             current.error == snapshot.error &&
             !current.loadingConversation &&

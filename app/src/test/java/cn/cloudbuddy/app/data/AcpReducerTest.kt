@@ -3,6 +3,7 @@ package cn.cloudbuddy.app.data
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import cn.cloudbuddy.app.data.agent.AcpReducer
@@ -588,5 +589,25 @@ class AcpReducerTest {
 
         assertEquals(TurnState.IDLE, reducer.snapshot().state)
         assertTrue(!reducer.hasOpenTurn())
+    }
+
+    /**
+     * 用户实测：新开的云端会话第一轮答完就卡在「运行中」，点停止只能停一瞬，
+     * 消息也发不出去。新版网关偶尔只回一个空 result——`stopReason` 缺席时
+     * 以前什么都不改，这一轮就永远停在 RUNNING。
+     *
+     * 收到 prompt 响应本身就是终态，缺类别时按正常结束收尾。
+     */
+    @Test
+    fun `prompt response without stopReason still ends the turn`() {
+        val reducer = AcpReducer("session-1")
+        reducer.beginTurn("第一问")
+        reducer.accept(chunk("agent_message_chunk", "答完了"), replaying = false)
+        assertEquals(TurnState.RUNNING, reducer.snapshot().state)
+
+        reducer.finishTurn(JSONObject())
+
+        assertEquals(TurnState.DONE, reducer.snapshot().state)
+        assertFalse(reducer.snapshot().messages.last().streaming)
     }
 }

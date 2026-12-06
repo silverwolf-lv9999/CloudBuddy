@@ -60,8 +60,10 @@ android {
         //         流式正文隔一段补写磁盘，裁剪不再删掉本轮提问。
         // 1.7.11：下载进度条不再「弹了框却没有条」——没给 Content-Length 时用列表大小兜底，
         //         两者都没有就画滚动条，有长度时右侧标百分比。
-        versionCode = 67
-        versionName = "1.7.11"
+        // 1.7.12：云端会话第一轮答完不再卡在「运行中」——prompt 响应缺 stopReason 也收尾，
+        //         停止先本地收敛再通知云端，旧快照不再把「已停止」推回「运行中」。
+        versionCode = 68
+        versionName = "1.7.12"
         vectorDrawables { useSupportLibrary = true }
     }
 

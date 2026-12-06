@@ -465,3 +465,14 @@
   `surfaceContainerHighest` 同为 tone 90，0% 的轨道彻底融进卡片；1.7.6 之前手写配色
   明度差更开，同样 0% 还看得见一条浅灰细线。
 - 已把这段考证写进 `docs/fixlog/v1.7-current.md` 的 1.7.11 条目。
+
+## 2026-12-06 · 云端会话第一轮后卡在运行中（1.7.12）
+
+- **12:05** 用户报：新开的云端会话第 1 轮答完后一直卡在「运行中」，结束不了、发不了消息。
+- **12:08** 逐层排查状态机：`beginTurn` 置 RUNNING；终态只来自 `finishTurn` / `session/endTurn` / `updateState`。
+- **12:10** 找到第一处：`finishTurn` 只在 `stopReason` 非空时改状态，空 result 时原地停在 RUNNING（`git blame` 显示自 1.0.10 就这么写，新版网关回空 result 才暴露）。
+- **12:12** 第二处：`stop()` 把「写 STOPPED」放在建临时连接、`delay(600)` 之后，连接慢时按钮没反应。
+- **12:14** 第三处：`publish()` 用快照的 state 整份覆盖界面，reducer 仍 RUNNING 时会把「已停止」顶回去。
+- **12:18** 三处一起改：`finishTurn` 缺 stopReason 按 DONE 收尾；`stop()` 先本地收敛再通知云端；`publish` 保留 STOPPED 不被 RUNNING 覆盖。
+- **12:22** 新增 1 条 `AcpReducerTest`；三变体编译通过；全量单测 1548 通过；版本升 1.7.12 / 68。
+- **12:24** `verify.sh` 全量通过：三变体 release + lint + APK 体检 + 签名比对，包大小 1818367 / 2965956 / 2965968。
